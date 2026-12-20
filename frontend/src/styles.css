@@ -1899,3 +1899,181 @@ button {
     padding: 0.4rem 0.65rem;
   }
 }
+
+/* ===== iOS Safari visual fix pass ===== */
+/* 1. Active/selected states: explicit high-specificity contrast.
+   (A later `.chip{color:ink}` rule was overriding `.chip-active` at equal
+   specificity, making the active Beach chip dark-on-dark/invisible.) */
+.chip.chip-active,
+.trip-tabs button.tab-active {
+  background: var(--ink);
+  color: var(--sand);
+  border-color: var(--ink);
+}
+.btn.btn-dark {
+  color: var(--sand);
+}
+.btn.btn-coral {
+  color: #2a0e04;
+}
+.vote-btn.voted {
+  color: #fff7ea;
+}
+.pack-item input:checked + .pack-check {
+  color: #ffffff;
+}
+.avatar {
+  color: #ffffff;
+}
+.chip:not(.chip-active),
+.trip-tabs button:not(.tab-active) {
+  color: var(--ink);
+}
+
+/* 2. iOS form controls: kill native inner-box styling everywhere.
+   Checkbox/range keep native rendering (custom check + slider styling). */
+input:not([type="checkbox"]):not([type="range"]),
+select,
+textarea {
+  -webkit-appearance: none;
+  appearance: none;
+  border-radius: 14px;
+  font-size: 16px; /* prevents iOS focus zoom */
+  color: var(--ink);
+  -webkit-tap-highlight-color: transparent;
+}
+select {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'%3E%3Cpath d='M1 1.5 6 6.5 11 1.5' fill='none' stroke='%23052e2b' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 0.9rem center;
+  padding-right: 2.2rem;
+}
+input[type="date"],
+input[type="time"] {
+  min-height: 48px;
+  text-align: left;
+}
+input[type="date"]::-webkit-date-and-time-value,
+input[type="time"]::-webkit-date-and-time-value {
+  text-align: left;
+  margin: 0;
+}
+input::placeholder,
+textarea::placeholder {
+  color: #8a9a94;
+  opacity: 1;
+}
+/* Search pill: the input itself must be invisible chrome inside the pill */
+.search-box input {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  outline: 0;
+  padding: 0;
+  min-width: 0;
+  color: var(--ink);
+  font-size: 16px;
+}
+.search-box:focus-within {
+  border-color: var(--coral);
+  box-shadow:
+    0 0 0 4px rgba(255, 107, 74, 0.16),
+    0 0 26px rgba(255, 255, 255, 0.85);
+}
+button {
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* 3. Compact filters: one scrollable chip row, budget inline */
+@media (max-width: 700px) {
+  .filters {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas:
+      "search search"
+      "chips budget";
+    gap: 0.6rem;
+    margin-bottom: 1.2rem;
+    align-items: center;
+  }
+  .search-box {
+    grid-area: search;
+    min-width: 0;
+    padding: 0.55rem 0.95rem;
+  }
+  .filter-chips {
+    grid-area: chips;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    padding: 0.15rem 0.1rem;
+    mask-image: linear-gradient(90deg, #000 88%, transparent);
+    -webkit-mask-image: linear-gradient(90deg, #000 88%, transparent);
+  }
+  .filter-chips::-webkit-scrollbar {
+    display: none;
+  }
+  .chip {
+    flex: none;
+    white-space: nowrap;
+    padding: 0.42rem 0.8rem;
+    font-size: 0.88rem;
+    min-height: 38px;
+  }
+  .budget-select {
+    grid-area: budget;
+    padding: 0.42rem 1.9rem 0.42rem 0.8rem;
+    font-size: 16px;
+    min-height: 38px;
+    max-width: 44vw;
+    text-overflow: ellipsis;
+  }
+  /* Tap targets + oversized-element trims at phone width */
+  .icon-btn,
+  .node-actions button,
+  .pack-item .icon-btn {
+    min-width: 38px;
+    min-height: 38px;
+  }
+  .section {
+    padding-inline: 1.1rem;
+  }
+  .modal {
+    padding: 1.4rem 1.15rem;
+    border-radius: 22px;
+  }
+  .trip-tabs button {
+    min-height: 40px;
+  }
+  .expense-row,
+  .settle-row,
+  .crew-row {
+    gap: 0.65rem;
+    padding: 0.85rem 0.9rem;
+  }
+  .budget-summary {
+    grid-template-columns: 1fr 1fr;
+  }
+  .budget-summary > div {
+    padding: 1rem;
+  }
+  .packing-progress {
+    min-width: 0;
+    width: 100%;
+  }
+  .inline-form {
+    flex-basis: 100%;
+  }
+  .inline-form input {
+    min-width: 0;
+  }
+}
+select {
+  background-color: #fffdf8;
+}
+.text-link {
+  padding: 0.45rem 0.25rem;
+  min-height: 38px;
+}
