@@ -50,16 +50,33 @@ const todayPlus = (days) => {
 };
 
 async function api(path, { method = "GET", body, token } = {}) {
-  const res = await fetch(`${API}${path}`, {
-    method,
-    headers: {
-      "Content-Type": "application/json",
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-    },
-    body: body ? JSON.stringify(body) : undefined,
-  });
+  let res;
+  try {
+    res = await fetch(`${API}${path}`, {
+      method,
+      headers: {
+        "Content-Type": "application/json",
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+  } catch {
+    throw new Error("Network problem — check your connection and try again.");
+  }
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.message || "Something went wrong.");
+  if (!res.ok) {
+    const fallback =
+      res.status === 401
+        ? "Please sign in to continue."
+        : res.status === 403
+          ? "You do not have access to do that."
+          : res.status === 404
+            ? "That trip could not be found. Refresh and try again."
+            : "Request failed — please try again in a moment.";
+    const error = new Error(data.message || fallback);
+    error.status = res.status;
+    throw error;
+  }
   return data;
 }
 
@@ -133,16 +150,18 @@ export default function App() {
   const [discover, setDiscover] = useState([]);
   const [myTrips, setMyTrips] = useState([]);
   const [tripData, setTripData] = useState(null);
-  const [toast, setToast] = useState("");
+  const [toast, setToast] = useState(null);
   const [authOpen, setAuthOpen] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
   const [loading, setLoading] = useState(false);
   const [scrolled, setScrolled] = useState(false);
   const [filters, setFilters] = useState({ search: "", tag: "all", maxBudget: "" });
 
-  const showToast = useCallback((message) => {
-    setToast(message);
-    window.setTimeout(() => setToast(""), 4200);
+  const toastTimer = useRef(null);
+  const showToast = useCallback((message, type = "info") => {
+    window.clearTimeout(toastTimer.current);
+    setToast({ message, type });
+    toastTimer.current = window.setTimeout(() => setToast(null), 3600);
   }, []);
 
   const loadDiscover = useCallback(async () => {
@@ -179,7 +198,7 @@ export default function App() {
         );
         window.scrollTo({ top: 0 });
       } catch (error) {
-        showToast(error.message);
+        showToast(error.message, "error");
       } finally {
         setLoading(false);
       }
@@ -224,7 +243,7 @@ export default function App() {
     localStorage.setItem("gt_user", JSON.stringify(data.user));
     localStorage.setItem("gt_token", data.token);
     setAuthOpen(false);
-    showToast(`Welcome aboard, ${data.user.name.split(" ")[0]}! ✈️`);
+    showToast(`Welcome aboard, ${data.user.name.split(" ")[0]}! ✈️`, "success");
   };
   const logout = () => {
     setUser(null);
@@ -249,10 +268,10 @@ export default function App() {
       setTripData(data);
       setView({ name: "trip", tripId: data.trip.id });
       window.history.pushState({}, "", `/trip/${data.trip.id}`);
-      showToast("Trip cloned! Dates shifted — make it yours. 🎒");
+      showToast("Trip cloned! Dates shifted — make it yours. 🎒", "success");
       loadMine().catch(() => {});
     } catch (error) {
-      showToast(error.message);
+      showToast(error.message, "error");
     }
   };
 
@@ -368,12 +387,25 @@ export default function App() {
             setView({ name: "trip", tripId: data.trip.id });
             window.history.pushState({}, "", `/trip/${data.trip.id}`);
             loadMine().catch(() => {});
-            showToast("Trip created! Add stops, activities and your crew. 🗺️");
+            showToast(
+              "Trip created! Add stops, activities and your crew. 🗺️",
+              "success",
+            );
           }}
           showToast={showToast}
         />
       )}
-      {toast && <div className="toast">{toast}</div>}
+      {toast && (
+        <button
+          type="button"
+          className={`toast toast-${toast.type}`}
+          onClick={() => setToast(null)}
+          aria-live="polite"
+        >
+          <span className="toast-dot" aria-hidden="true" />
+          {toast.message}
+        </button>
+      )}
     </div>
   );
 }
@@ -864,11 +896,12 @@ function TripDetail({
     try {
       const result = await promise;
       if (result && result.trip) setData(result);
-      if (result && result.conflictWarning) showToast(`⚠️ ${result.conflictWarning}`);
+      if (result && result.conflictWarning)
+        showToast(`⚠️ ${result.conflictWarning}`, "error");
       else if (successMessage) showToast(successMessage);
       return result;
     } catch (error) {
-      showToast(error.message);
+      showToast(error.message, "error");
       return null;
     }
   };
@@ -878,7 +911,7 @@ function TripDetail({
   const copyShare = async () => {
     try {
       await navigator.clipboard.writeText(shareLink);
-      showToast("Share link copied! Anyone can view & clone. 🔗");
+      showToast("Share link copied! Anyone can view & clone. 🔗", "success");
     } catch {
       showToast(shareLink);
     }
@@ -1796,7 +1829,7 @@ function CrewTab({ trip, members, isOwner, refresh, call, showToast }) {
               showToast(result.message || "Invite sent.");
               setEmail("");
             } catch (error) {
-              showToast(error.message);
+              showToast(error.message, "error");
             }
           }}
         >
@@ -1865,7 +1898,7 @@ function AuthModal({ onClose, onAuth, showToast }) {
       );
       onAuth(data);
     } catch (error) {
-      showToast(error.message);
+      showToast(error.message, "error");
     }
   };
   return (
@@ -1950,7 +1983,7 @@ function CreateTripModal({ token, onClose, onCreated, showToast }) {
       });
       onCreated(data);
     } catch (error) {
-      showToast(error.message);
+      showToast(error.message, "error");
     }
   };
   return (

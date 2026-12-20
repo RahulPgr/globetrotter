@@ -26,8 +26,9 @@ function d(offsetDays) {
 }
 
 let seq = 0;
-const id = (prefix) =>
-  `${prefix}_${(++seq).toString(36)}${Date.now().toString(36).slice(-4)}`;
+// Deterministic IDs: every serverless instance seeds identical IDs, so a
+// trip ID from /api/discover always resolves for view/share/clone.
+const id = (prefix) => `${prefix}_${++seq}`;
 
 export function buildSeed() {
   seq = 0;
@@ -534,5 +535,15 @@ export function buildSeed() {
     ],
   });
 
-  return { users, sessions: [], trips, stops, activities, members, expenses, packing };
+  return {
+    seedVersion: 2,
+    users,
+    sessions: [],
+    trips,
+    stops,
+    activities,
+    members,
+    expenses,
+    packing,
+  };
 }
