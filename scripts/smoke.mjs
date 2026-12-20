@@ -63,6 +63,27 @@ try {
     weekend.data.trips.every((t) => t.days <= 3),
   );
 
+  check(
+    "deterministic seed trip IDs",
+    discover.data.trips[0].id === "trip_1" &&
+      discover.data.trips.every((t) => /^trip_\d+$/.test(t.id)),
+    discover.data.trips.map((t) => t.id).join(","),
+  );
+  const guestView = await req(`/api/trips/${discover.data.trips[0].id}`);
+  check(
+    "guest can view public trip plan",
+    guestView.status === 200 && guestView.data.trip.id === "trip_1",
+  );
+  const guestClone = await req(`/api/trips/${discover.data.trips[0].id}/clone`, {
+    method: "POST",
+    body: {},
+  });
+  check(
+    "guest clone asks to sign in (401 + message)",
+    guestClone.status === 401 && /sign in/i.test(guestClone.data.message || ""),
+    guestClone.data.message || "",
+  );
+
   const login = await req("/api/auth/login", {
     method: "POST",
     body: { email: "organizer@globetrotter.demo", password: "travel123" },

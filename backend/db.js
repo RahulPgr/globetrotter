@@ -19,7 +19,12 @@ export function getDb() {
   try {
     if (fs.existsSync(file)) {
       const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
-      if (parsed && Array.isArray(parsed.trips) && parsed.trips.length) {
+      if (
+        parsed &&
+        parsed.seedVersion === 2 &&
+        Array.isArray(parsed.trips) &&
+        parsed.trips.length
+      ) {
         db = parsed;
         return db;
       }
