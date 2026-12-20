@@ -614,6 +614,8 @@ function Home({ discover, filters, setFilters, openTrip, cloneTrip, user, onCrea
             {tags.map(([value, label]) => (
               <button
                 key={value}
+                type="button"
+                aria-pressed={filters.tag === value}
                 className={`chip ${filters.tag === value ? "chip-active" : ""}`}
                 onClick={() => setFilters({ ...filters, tag: value })}
               >
