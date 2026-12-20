@@ -287,7 +287,15 @@ export function buildSeed() {
         to: 2,
         activities: [
           ["Baga beach shack lunch", "food", 0, "13:00", "15:00", 900, 850],
-          ["Scooter rental (2 days)", "transit", 0, "10:00", "23:59", 1200, 1200],
+          [
+            "Scooter rental pickup (2 days)",
+            "transit",
+            0,
+            "09:30",
+            "10:00",
+            1200,
+            1200,
+          ],
           ["Anjuna flea market", "activities", 1, "11:00", "14:00", 1500, null],
           ["Chapora Fort sunset", "sightseeing", 1, "17:30", "19:00", 0, null, [ORG]],
           ["Beach hostel dorm (2 nights)", "stay", 0, "12:00", "23:59", 2400, 2400],
@@ -348,7 +356,7 @@ export function buildSeed() {
         to: 4,
         activities: [
           ["Snow point + ropeway", "activities", 3, "09:00", "15:00", 3500, null],
-          ["Cab Manali ↔ Solang", "transit", 3, "08:00", "17:00", 2200, null],
+          ["Cab Manali → Solang", "transit", 3, "08:00", "08:45", 2200, null],
           ["Mountain-view stay", "stay", 3, "16:00", "23:59", 4200, null],
         ],
       },
@@ -407,7 +415,7 @@ export function buildSeed() {
             8500,
             null,
           ],
-          ["Kerala sadhya on banana leaf", "food", 2, "13:00", "14:00", 600, null],
+          ["Kerala sadhya on banana leaf", "food", 2, "18:30", "19:30", 600, null],
           ["Lakeside resort night", "stay", 2, "19:00", "23:59", 5200, null],
         ],
       },
@@ -536,7 +544,7 @@ export function buildSeed() {
   });
 
   return {
-    seedVersion: 2,
+    seedVersion: 3,
     users,
     sessions: [],
     trips,

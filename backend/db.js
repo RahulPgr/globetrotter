@@ -21,7 +21,7 @@ export function getDb() {
       const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
       if (
         parsed &&
-        parsed.seedVersion === 2 &&
+        parsed.seedVersion === 3 &&
         Array.isArray(parsed.trips) &&
         parsed.trips.length
       ) {

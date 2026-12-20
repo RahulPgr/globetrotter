@@ -40,14 +40,61 @@ const publicUser = (u) => ({
   avatarUrl: u.avatarUrl || "",
 });
 
+// Stateless signed tokens: Vercel serverless instances each have their own
+// ephemeral /tmp DB, so DB-backed sessions randomly 401 on another instance.
+// An HMAC-signed token validates identically on every instance.
+const AUTH_SECRET =
+  process.env.AUTH_SECRET || "globetrotter-demo-secret-set-AUTH_SECRET-in-prod";
+const b64url = (buf) => Buffer.from(buf).toString("base64url");
+function signToken(user) {
+  const payload = b64url(
+    JSON.stringify({
+      sub: user.id,
+      email: user.email,
+      name: user.name,
+      iat: Math.floor(Date.now() / 1000),
+      exp: Math.floor(Date.now() / 1000) + 30 * 24 * 3600,
+    }),
+  );
+  const sig = crypto
+    .createHmac("sha256", AUTH_SECRET)
+    .update(payload)
+    .digest("base64url");
+  return `${payload}.${sig}`;
+}
+function verifyToken(token) {
+  const [payload, sig] = String(token || "").split(".");
+  if (!payload || !sig) return null;
+  const expected = crypto
+    .createHmac("sha256", AUTH_SECRET)
+    .update(payload)
+    .digest("base64url");
+  const a = Buffer.from(sig);
+  const b = Buffer.from(expected);
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+  try {
+    const data = JSON.parse(Buffer.from(payload, "base64url").toString());
+    if (!data.sub || data.exp < Math.floor(Date.now() / 1000)) return null;
+    return data;
+  } catch {
+    return null;
+  }
+}
 function authUser(req) {
   const token = (req.headers.authorization || "").replace(/^Bearer\s+/i, "");
-  if (!token) return null;
-  const hash = crypto.createHash("sha256").update(token).digest("hex");
+  const claims = verifyToken(token);
+  if (!claims) return null;
   const db = getDb();
-  const session = db.sessions.find((s) => s.tokenHash === hash);
-  if (!session) return null;
-  return db.users.find((u) => u.id === session.userId) || null;
+  // Demo/seed users exist on every instance; a freshly registered user may
+  // not exist in this instance's ephemeral DB yet — trust the signed claims.
+  return (
+    db.users.find((u) => u.id === claims.sub) || {
+      id: claims.sub,
+      name: claims.name || "Traveller",
+      email: claims.email || "",
+      avatarUrl: "",
+    }
+  );
 }
 function requireAuth(req, res, next) {
   req.user = authUser(req);
@@ -234,6 +281,8 @@ function shiftDate(dateStr, days) {
   return date.toISOString().slice(0, 10);
 }
 function overlaps(a, b) {
+  // Overnight stays span the whole evening; they never "conflict" with plans.
+  if (a.category === "stay" || b.category === "stay") return false;
   return a.date === b.date && a.startTime < b.endTime && b.startTime < a.endTime;
 }
 
@@ -298,21 +347,10 @@ app.post("/api/auth/register", (req, res) => {
       m.status = "active";
     }
   });
-  const token = issueSession(db, user.id);
+  const token = signToken(user);
   saveDb();
   res.status(201).json({ user: publicUser(user), token });
 });
-
-function issueSession(db, userId) {
-  const token = crypto.randomBytes(32).toString("hex");
-  db.sessions.push({
-    id: uid("session"),
-    userId,
-    tokenHash: crypto.createHash("sha256").update(token).digest("hex"),
-    createdAt: new Date().toISOString(),
-  });
-  return token;
-}
 
 app.post("/api/auth/login", (req, res) => {
   const db = getDb();
@@ -327,7 +365,7 @@ app.post("/api/auth/login", (req, res) => {
   if (!user || !verifyPassword(password || "", user.passwordHash)) {
     return fail(res, 401, "Incorrect email or password.");
   }
-  const token = issueSession(db, user.id);
+  const token = signToken(user);
   saveDb();
   res.json({ user: publicUser(user), token });
 });

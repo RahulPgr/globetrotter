@@ -75,6 +75,14 @@ async function api(path, { method = "GET", body, token } = {}) {
             : "Request failed — please try again in a moment.";
     const error = new Error(data.message || fallback);
     error.status = res.status;
+    if (
+      res.status === 401 &&
+      token &&
+      !path.startsWith("/api/auth/login") &&
+      !path.startsWith("/api/auth/register")
+    ) {
+      window.dispatchEvent(new CustomEvent("gt-unauthorized"));
+    }
     throw error;
   }
   return data;
@@ -216,6 +224,19 @@ export default function App() {
     loadMine().catch(() => {});
   }, [loadMine]);
   useEffect(() => {
+    const onUnauthorized = () => {
+      setUser(null);
+      setToken("");
+      setMyTrips([]);
+      localStorage.removeItem("gt_user");
+      localStorage.removeItem("gt_token");
+      setAuthOpen(true);
+      showToast("Session expired — sign in again.", "error");
+    };
+    window.addEventListener("gt-unauthorized", onUnauthorized);
+    return () => window.removeEventListener("gt-unauthorized", onUnauthorized);
+  }, [showToast]);
+  useEffect(() => {
     const onScroll = () => setScrolled(window.scrollY > 24);
     window.addEventListener("scroll", onScroll, { passive: true });
     const shareMatch = window.location.pathname.match(/^\/share\/(.+)$/);
@@ -303,10 +324,11 @@ export default function App() {
           {user ? (
             <>
               <button
-                className="btn btn-coral btn-sm"
+                className="btn btn-coral btn-sm new-trip-btn"
                 onClick={() => setCreateOpen(true)}
+                aria-label="New Trip"
               >
-                <Plus size={16} /> New Trip
+                <Plus size={16} /> <span className="new-trip-label">New Trip</span>
               </button>
               <span className="avatar" title={user.name}>
                 {user.name.charAt(0)}
@@ -340,6 +362,7 @@ export default function App() {
         <MyTrips
           trips={myTrips}
           openTrip={openTrip}
+          cloneTrip={cloneTrip}
           onCreate={() => setCreateOpen(true)}
           user={user}
         />
@@ -835,7 +858,7 @@ function Simulator({ baseBudget, memberCount, days, title, subtitle }) {
   );
 }
 
-function MyTrips({ trips, openTrip, onCreate, user }) {
+function MyTrips({ trips, openTrip, cloneTrip, onCreate, user }) {
   return (
     <main className="section page-top">
       <div className="section-head">
@@ -865,7 +888,7 @@ function MyTrips({ trips, openTrip, onCreate, user }) {
               trip={trip}
               tall={i % 3 === 1}
               onOpen={() => openTrip(trip.id)}
-              onClone={() => openTrip(trip.id)}
+              onClone={() => cloneTrip(trip.id)}
             />
           ))}
         </div>
@@ -931,6 +954,8 @@ function TripDetail({
       activities.forEach((b) => {
         if (
           a.id < b.id &&
+          a.category !== "stay" &&
+          b.category !== "stay" &&
           a.date === b.date &&
           a.startTime < b.endTime &&
           b.startTime < a.endTime
@@ -1001,6 +1026,21 @@ function TripDetail({
               >
                 {trip.isPublic ? <Eye size={17} /> : <Globe2 size={17} />}
                 {trip.isPublic ? "Unpublish" : "Publish template"}
+              </button>
+            )}
+            {isOwner && (
+              <button
+                className="btn btn-ghost"
+                onClick={async () => {
+                  if (!window.confirm(`Delete "${trip.title}" permanently?`)) return;
+                  const result = await refresh(
+                    call(`/api/trips/${trip.id}`, "DELETE"),
+                    "Trip deleted.",
+                  );
+                  if (result) goHome("discover");
+                }}
+              >
+                <Trash2 size={17} /> Delete trip
               </button>
             )}
           </div>
@@ -1282,7 +1322,8 @@ function ItineraryTab({
                     }
                     aria-label="Vote for activity"
                   >
-                    <Heart size={16} /> {a.votes.length}
+                    <Heart size={16} fill={voted ? "currentColor" : "none"} />{" "}
+                    {a.votes.length}
                   </button>
                   {canEdit && (
                     <button
