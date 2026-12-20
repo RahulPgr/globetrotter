@@ -1,0 +1,11 @@
+node_modules/
+dist/
+coverage/
+.vite/
+.env
+.env.*
+!.env.example
+.DS_Store
+*.log
+backend/data/db.json
+vite.config.js.timestamp-*.mjs

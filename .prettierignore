@@ -1,0 +1,6 @@
+node_modules
+dist
+package-lock.json
+frontend/package-lock.json
+backend/package-lock.json
+backend/data/db.json
