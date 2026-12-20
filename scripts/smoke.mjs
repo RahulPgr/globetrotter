@@ -361,6 +361,71 @@ try {
     }
   }
 
+  // --- Security checks ---
+  const guestFull = await req("/api/trips/trip_1");
+  check(
+    "guest does not see member emails",
+    guestFull.data.members.every((m) => !("email" in m)),
+  );
+  check(
+    "no password hashes in API responses",
+    !JSON.stringify(guestFull.data).includes("passwordHash") &&
+      !JSON.stringify(login.data).includes("passwordHash"),
+  );
+  const crossDelete = await req(
+    `/api/trips/${tripId}/members/${guestFull.data.members[0].id}`,
+    { method: "DELETE", token },
+  );
+  check(
+    "cross-trip member delete blocked",
+    crossDelete.status === 404,
+    `status=${crossDelete.status}`,
+  );
+  const badActivity = await req(`/api/trips/${tripId}/activities`, {
+    method: "POST",
+    token,
+    body: {
+      title: "Backwards",
+      date: "2027-02-02",
+      startTime: "12:00",
+      endTime: "10:00",
+    },
+  });
+  check("activity end<=start rejected", badActivity.status === 400);
+  const evilCover = await req("/api/trips", {
+    method: "POST",
+    token,
+    body: {
+      title: "Evil cover",
+      startDate: "2027-04-01",
+      endDate: "2027-04-02",
+      cover: "javascript:alert(1)",
+    },
+  });
+  check(
+    "javascript: cover sanitized",
+    evilCover.status === 201 && evilCover.data.trip.cover.startsWith("https://"),
+  );
+  const corsRes = await fetch(`${base}/api/health`, {
+    headers: { Origin: "https://evil.example.com" },
+  });
+  check("cross-origin CORS denied", corsRes.status === 403, `status=${corsRes.status}`);
+  const headRes = await fetch(`${base}/api/health`);
+  check(
+    "security headers present",
+    headRes.headers.get("x-content-type-options") === "nosniff" &&
+      Boolean(headRes.headers.get("content-security-policy")),
+  );
+  let rateLimited = false;
+  for (let i = 0; i < 14; i += 1) {
+    const r = await req("/api/auth/login", {
+      method: "POST",
+      body: { email: "bruteforce@example.com", password: "wrong-password" },
+    });
+    if (r.status === 429) rateLimited = true;
+  }
+  check("login rate limited", rateLimited);
+
   console.log(failures === 0 ? "\nALL SMOKE TESTS PASSED" : `\n${failures} FAILURES`);
   process.exitCode = failures ? 1 : 0;
 } finally {
