@@ -286,6 +286,146 @@ try {
     mine.status === 200 && mine.data.trips.some((t) => t.id === tripId),
   );
 
+  // Seed itineraries must contain zero time conflicts (stays excluded).
+  let seedConflicts = 0;
+  for (const t of discover.data.trips) {
+    const full = await req(`/api/trips/${t.id}`);
+    const acts = full.data.activities || [];
+    for (const a of acts)
+      for (const b of acts)
+        if (
+          a.id < b.id &&
+          a.category !== "stay" &&
+          b.category !== "stay" &&
+          a.date === b.date &&
+          a.startTime < b.endTime &&
+          b.startTime < a.endTime
+        )
+          seedConflicts += 1;
+  }
+  check(
+    "seed trips have zero time conflicts",
+    seedConflicts === 0,
+    `(${seedConflicts})`,
+  );
+
+  // Stateless token: a fresh server instance (different DB file, like another
+  // Vercel instance) must accept the token issued by this instance.
+  const port2 = 3108;
+  const dataFile2 = path.join(os.tmpdir(), `globetrotter-smoke2-${Date.now()}.json`);
+  const server2 = spawn("node", ["backend/server.js"], {
+    env: { ...process.env, PORT: String(port2), GLOBETROTTER_DATA_FILE: dataFile2 },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  try {
+    let me2 = null;
+    for (let i = 0; i < 50 && !me2; i += 1) {
+      try {
+        const res = await fetch(`http://127.0.0.1:${port2}/api/auth/me`, {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        me2 = { status: res.status, data: await res.json().catch(() => ({})) };
+      } catch {
+        await new Promise((r) => setTimeout(r, 200));
+      }
+    }
+    check(
+      "stateless token valid on fresh instance",
+      me2 &&
+        me2.status === 200 &&
+        me2.data.user.email === "organizer@globetrotter.demo",
+      me2 ? `status=${me2.status}` : "no response",
+    );
+    const vote2 = await fetch(
+      `http://127.0.0.1:${port2}/api/trips/trip_79/activities/activity_83/vote`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: "{}",
+      },
+    );
+    check(
+      "vote works on fresh instance (no 401)",
+      vote2.status === 200,
+      `status=${vote2.status}`,
+    );
+  } finally {
+    server2.kill();
+    try {
+      fs.unlinkSync(dataFile2);
+    } catch {
+      // already cleaned up
+    }
+  }
+
+  // --- Security checks ---
+  const guestFull = await req("/api/trips/trip_1");
+  check(
+    "guest does not see member emails",
+    guestFull.data.members.every((m) => !("email" in m)),
+  );
+  check(
+    "no password hashes in API responses",
+    !JSON.stringify(guestFull.data).includes("passwordHash") &&
+      !JSON.stringify(login.data).includes("passwordHash"),
+  );
+  const crossDelete = await req(
+    `/api/trips/${tripId}/members/${guestFull.data.members[0].id}`,
+    { method: "DELETE", token },
+  );
+  check(
+    "cross-trip member delete blocked",
+    crossDelete.status === 404,
+    `status=${crossDelete.status}`,
+  );
+  const badActivity = await req(`/api/trips/${tripId}/activities`, {
+    method: "POST",
+    token,
+    body: {
+      title: "Backwards",
+      date: "2027-02-02",
+      startTime: "12:00",
+      endTime: "10:00",
+    },
+  });
+  check("activity end<=start rejected", badActivity.status === 400);
+  const evilCover = await req("/api/trips", {
+    method: "POST",
+    token,
+    body: {
+      title: "Evil cover",
+      startDate: "2027-04-01",
+      endDate: "2027-04-02",
+      cover: "javascript:alert(1)",
+    },
+  });
+  check(
+    "javascript: cover sanitized",
+    evilCover.status === 201 && evilCover.data.trip.cover.startsWith("https://"),
+  );
+  const corsRes = await fetch(`${base}/api/health`, {
+    headers: { Origin: "https://evil.example.com" },
+  });
+  check("cross-origin CORS denied", corsRes.status === 403, `status=${corsRes.status}`);
+  const headRes = await fetch(`${base}/api/health`);
+  check(
+    "security headers present",
+    headRes.headers.get("x-content-type-options") === "nosniff" &&
+      Boolean(headRes.headers.get("content-security-policy")),
+  );
+  let rateLimited = false;
+  for (let i = 0; i < 14; i += 1) {
+    const r = await req("/api/auth/login", {
+      method: "POST",
+      body: { email: "bruteforce@example.com", password: "wrong-password" },
+    });
+    if (r.status === 429) rateLimited = true;
+  }
+  check("login rate limited", rateLimited);
+
   console.log(failures === 0 ? "\nALL SMOKE TESTS PASSED" : `\n${failures} FAILURES`);
   process.exitCode = failures ? 1 : 0;
 } finally {

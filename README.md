@@ -62,3 +62,14 @@ npm run prod         # build + serve everything from Express
 Import this repo in Vercel with **Root Directory `./`**, **Framework Preset: Other**.
 `vercel.json` handles install (`npm ci && npm --prefix frontend ci`), build
 (`npm run build`) and output (`frontend/dist`). No environment variables required.
+
+## Security notes
+
+- Auth tokens are HMAC-signed (7-day expiry) so they validate on every
+  serverless instance. **Set `AUTH_SECRET` to a long random value in Vercel
+  env vars for production** — without it a public demo fallback secret is used
+  and anyone could forge a demo token.
+- Demo accounts (`travel123`) are public demo credentials only. Remove/rotate
+  them and use a real database before handling real users or payments; the
+  JSON DB in `/tmp` is ephemeral.
+- Member emails are only shown to trip crew, never to guests/public viewers.
