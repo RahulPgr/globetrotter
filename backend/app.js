@@ -372,6 +372,34 @@ function shiftDate(dateStr, days) {
   date.setUTCDate(date.getUTCDate() + days);
   return date.toISOString().slice(0, 10);
 }
+const daysBetween = (from, to) =>
+  Math.round(
+    (Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86400000,
+  );
+// After a reorder, lay stops back-to-back from the trip start, preserving each
+// stop's duration (next arrival = previous departure, same-day travel as in the
+// seed). Activities tied to a stop shift by the same delta as their stop.
+function resyncStopDates(db, trip) {
+  const ordered = db.stops
+    .filter((s) => s.tripId === trip.id)
+    .sort((a, c) => a.orderIndex - c.orderIndex);
+  let cursor = trip.startDate;
+  for (const stop of ordered) {
+    const duration = Math.max(0, daysBetween(stop.arrivalDate, stop.departureDate));
+    const delta = daysBetween(stop.arrivalDate, cursor);
+    stop.arrivalDate = cursor;
+    stop.departureDate = shiftDate(cursor, duration);
+    if (delta !== 0) {
+      db.activities
+        .filter((a) => a.tripId === trip.id && a.stopId === stop.id)
+        .forEach((a) => {
+          a.date = shiftDate(a.date, delta);
+        });
+    }
+    cursor = stop.departureDate;
+  }
+  if (ordered.length) trip.endDate = ordered[ordered.length - 1].departureDate;
+}
 function overlaps(a, b) {
   // Overnight stays span the whole evening; they never "conflict" with plans.
   if (a.category === "stay" || b.category === "stay") return false;
@@ -747,6 +775,7 @@ app.patch("/api/trips/:id/stops/:stopId", requireAuth, (req, res) => {
   if (validDate(b.arrivalDate)) stop.arrivalDate = b.arrivalDate;
   if (validDate(b.departureDate)) stop.departureDate = b.departureDate;
   if (b.notes !== undefined) stop.notes = cleanStr(b.notes, 300);
+  let datesResynced = false;
   if (b.move === "up" || b.move === "down") {
     const ordered = db.stops
       .filter((s) => s.tripId === trip.id)
@@ -756,10 +785,12 @@ app.patch("/api/trips/:id/stops/:stopId", requireAuth, (req, res) => {
     if (swapIdx >= 0 && swapIdx < ordered.length) {
       const other = ordered[swapIdx];
       [stop.orderIndex, other.orderIndex] = [other.orderIndex, stop.orderIndex];
+      resyncStopDates(db, trip);
+      datesResynced = true;
     }
   }
   saveDb();
-  res.json(fullTrip(db, trip, req.user));
+  res.json({ ...fullTrip(db, trip, req.user), datesResynced });
 });
 
 app.delete("/api/trips/:id/stops/:stopId", requireAuth, (req, res) => {
