@@ -7,7 +7,8 @@ export function hashPassword(password) {
 }
 
 export function verifyPassword(password, stored) {
-  if (!stored || !stored.startsWith("scrypt:")) return false;
+  if (typeof password !== "string" || !stored || !stored.startsWith("scrypt:"))
+    return false;
   const [, salt, hash] = stored.split(":");
   const candidate = crypto.scryptSync(password, salt, 64);
   const expected = Buffer.from(hash, "hex");
@@ -22,7 +23,10 @@ const img = (id) =>
 function d(offsetDays) {
   const date = new Date();
   date.setDate(date.getDate() + offsetDays);
-  return date.toISOString().slice(0, 10);
+  // Format in local time: toISOString() is UTC and shifts the date back a
+  // day for IST users in the early morning.
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
 }
 
 let seq = 0;

@@ -35,7 +35,26 @@ import {
 } from "lucide-react";
 
 const API = "";
-const inr = (n) => "₹" + Math.round(Number(n) || 0).toLocaleString("en-IN");
+const FALLBACK_COVER =
+  "https://images.unsplash.com/photo-1488646953014-85cb44e25828?auto=format&fit=crop&w=1400&q=80";
+// Broken cover URLs fall back instead of showing a broken-image icon.
+const onImgError = (e) => {
+  if (!e.currentTarget.src.includes("photo-1488646953014")) {
+    e.currentTarget.src = FALLBACK_COVER;
+  }
+};
+// ₹ with paise when fractional (exact settle-up amounts), sign before ₹.
+const inr = (n) => {
+  const value = Number(n) || 0;
+  const abs = Math.abs(value);
+  const text = Number.isInteger(abs)
+    ? abs.toLocaleString("en-IN")
+    : abs.toLocaleString("en-IN", {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2,
+      });
+  return `${value < 0 ? "−" : ""}₹${text}`;
+};
 const addDays = (iso, days) => {
   const date = new Date(`${iso}T00:00:00Z`);
   date.setUTCDate(date.getUTCDate() + days);
@@ -78,7 +97,9 @@ const fmtDate = (s) =>
 const todayPlus = (days) => {
   const d = new Date();
   d.setDate(d.getDate() + days);
-  return d.toISOString().slice(0, 10);
+  // Local date, not UTC: toISOString() shifts back a day for IST mornings.
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 };
 
 async function api(path, { method = "GET", body, token } = {}) {
@@ -180,7 +201,14 @@ const ACTIVITY_ICONS = {
 export default function App() {
   const [user, setUser] = useState(() => {
     try {
-      return JSON.parse(localStorage.getItem("gt_user") || "null");
+      const parsed = JSON.parse(localStorage.getItem("gt_user") || "null");
+      // A corrupt/tampered stored shape must not crash the header.
+      return parsed &&
+        typeof parsed.name === "string" &&
+        parsed.name &&
+        typeof parsed.email === "string"
+        ? parsed
+        : null;
     } catch {
       return null;
     }
@@ -206,13 +234,16 @@ export default function App() {
     toastTimer.current = window.setTimeout(() => setToast(null), 3600);
   }, []);
 
+  const discoverSeq = useRef(0);
   const loadDiscover = useCallback(async () => {
+    const seq = ++discoverSeq.current;
     const params = new URLSearchParams();
     if (filters.search) params.set("search", filters.search);
     if (filters.tag !== "all") params.set("tag", filters.tag);
     if (filters.maxBudget) params.set("maxBudget", filters.maxBudget);
     const data = await api(`/api/discover?${params}`, { token });
-    setDiscover(data.trips);
+    // Ignore out-of-order responses while typing in search.
+    if (seq === discoverSeq.current) setDiscover(data.trips);
   }, [filters, token]);
 
   const loadMine = useCallback(async () => {
@@ -222,7 +253,7 @@ export default function App() {
   }, [token]);
 
   const openTrip = useCallback(
-    async (tripId, share = false) => {
+    async (tripId, share = false, push = true) => {
       setLoading(true);
       try {
         const data = await api(
@@ -233,11 +264,13 @@ export default function App() {
         );
         setTripData(data);
         setView({ name: share ? "share" : "trip", tripId });
-        window.history.pushState(
-          {},
-          "",
-          share ? `/share/${tripId}` : `/trip/${tripId}${window.location.search}`,
-        );
+        if (push) {
+          window.history.pushState(
+            {},
+            "",
+            share ? `/share/${tripId}` : `/trip/${tripId}`,
+          );
+        }
         window.scrollTo({ top: 0 });
       } catch (error) {
         showToast(error.message, "error");
@@ -250,7 +283,6 @@ export default function App() {
 
   useEffect(() => {
     // Initial data fetch on mount / filter change.
-    // eslint-disable-next-line react-hooks/set-state-in-effect
     loadDiscover().catch(() => {});
   }, [loadDiscover]);
   useEffect(() => {
@@ -273,12 +305,20 @@ export default function App() {
   useEffect(() => {
     const onScroll = () => setScrolled(window.scrollY > 24);
     window.addEventListener("scroll", onScroll, { passive: true });
-    const shareMatch = window.location.pathname.match(/^\/share\/(.+)$/);
-    const tripMatch = window.location.pathname.match(/^\/trip\/(.+)$/);
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    if (shareMatch) openTrip(shareMatch[1], true);
-    else if (tripMatch) openTrip(tripMatch[1]);
-    return () => window.removeEventListener("scroll", onScroll);
+    const openFromUrl = () => {
+      const shareMatch = window.location.pathname.match(/^\/share\/([^/]+)$/);
+      const tripMatch = window.location.pathname.match(/^\/trip\/([^/]+)$/);
+      if (shareMatch) openTrip(decodeURIComponent(shareMatch[1]), true, false);
+      else if (tripMatch) openTrip(decodeURIComponent(tripMatch[1]), false, false);
+      else setView({ name: "home" });
+    };
+    openFromUrl();
+    // Browser Back/Forward must change the view, not just the URL.
+    window.addEventListener("popstate", openFromUrl);
+    return () => {
+      window.removeEventListener("scroll", onScroll);
+      window.removeEventListener("popstate", openFromUrl);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -326,12 +366,15 @@ export default function App() {
     goHome();
   };
 
+  const cloningRef = useRef(false);
   const cloneTrip = async (tripId) => {
+    if (cloningRef.current) return;
     if (!user) {
       setAuthOpen(true);
       showToast("Sign in to clone this trip into your account.");
       return;
     }
+    cloningRef.current = true;
     try {
       const data = await api(`/api/trips/${tripId}/clone`, {
         method: "POST",
@@ -345,6 +388,8 @@ export default function App() {
       loadMine().catch(() => {});
     } catch (error) {
       showToast(error.message, "error");
+    } finally {
+      cloningRef.current = false;
     }
   };
 
@@ -484,6 +529,7 @@ export default function App() {
       )}
       {(view.name === "trip" || view.name === "share") && tripData && (
         <TripDetail
+          key={`${view.name}-${tripData.trip.id}`}
           data={tripData}
           setData={setTripData}
           user={user}
@@ -741,6 +787,8 @@ function Home({ discover, filters, setFilters, openTrip, cloneTrip, user, onCrea
             <Search size={18} />
             <input
               placeholder="Search city, trip, vibe…"
+              aria-label="Search trips"
+              maxLength={120}
               value={filters.search}
               onChange={(e) => setFilters({ ...filters, search: e.target.value })}
             />
@@ -874,7 +922,7 @@ function TripCard({ trip, tall, onOpen, onClone }) {
         onClick={onOpen}
         aria-label={`Open ${trip.title}`}
       >
-        <img src={trip.cover} alt={trip.title} loading="lazy" />
+        <img src={trip.cover} alt={trip.title} loading="lazy" onError={onImgError} />
         <span className="trip-card-shade" />
         <span className="trip-card-badge">
           {trip.days} days · {inr(trip.totalBudget)}
@@ -948,7 +996,9 @@ function Simulator({ baseBudget, memberCount, days, title, subtitle }) {
         <div className="sim-bar">
           <div
             className="sim-bar-fill"
-            style={{ width: `${Math.min(100, (total / (baseBudget * 1.8)) * 100)}%` }}
+            style={{
+              width: `${Math.min(100, (total / Math.max(1, baseBudget * 1.8)) * 100)}%`,
+            }}
           />
         </div>
       </div>
@@ -959,6 +1009,7 @@ function Simulator({ baseBudget, memberCount, days, title, subtitle }) {
           </span>
           <input
             type="range"
+            aria-label="Extra nights"
             min="0"
             max="5"
             value={extraNights}
@@ -971,6 +1022,7 @@ function Simulator({ baseBudget, memberCount, days, title, subtitle }) {
           </span>
           <input
             type="range"
+            aria-label="Hotel upgrade percent"
             min="0"
             max="100"
             step="10"
@@ -984,6 +1036,7 @@ function Simulator({ baseBudget, memberCount, days, title, subtitle }) {
           </span>
           <input
             type="range"
+            aria-label="Extra paid activities"
             min="0"
             max="6"
             value={extraActivities}
@@ -1049,13 +1102,20 @@ function TripDetail({
   openAuth,
 }) {
   const { trip, stops, activities, members, expenses, packing, budget } = data;
-  const [tab, setTab] = useState(
-    () => new URLSearchParams(window.location.search).get("tab") || "itinerary",
-  );
+  const [tab, setTab] = useState(() => {
+    const requested = new URLSearchParams(window.location.search).get("tab");
+    return ["itinerary", "budget", "simulator", "packing", "crew"].includes(requested)
+      ? requested
+      : "itinerary";
+  });
   const canEdit = !readOnly && (trip.myRole === "owner" || trip.myRole === "editor");
   const isOwner = !readOnly && trip.myRole === "owner";
 
+  const pendingRef = useRef(false);
   const refresh = async (promise, successMessage) => {
+    // Double-clicks (vote toggle, add expense, delete…) must not fire twice.
+    if (pendingRef.current) return null;
+    pendingRef.current = true;
     try {
       const result = await promise;
       if (result && result.trip) setData(result);
@@ -1068,9 +1128,23 @@ function TripDetail({
     } catch (error) {
       showToast(error.message, "error");
       return null;
+    } finally {
+      pendingRef.current = false;
     }
   };
-  const call = (path, method, body) => api(path, { method, body, token });
+  const mutationInFlight = useRef(false);
+  const call = (path, method, body) => {
+    // A second mutation while one is in flight is a double-submit: drop it
+    // (vote would toggle back off, expenses/stops would duplicate).
+    if (method !== "GET") {
+      if (mutationInFlight.current) return Promise.resolve(null);
+      mutationInFlight.current = true;
+      return api(path, { method, body, token }).finally(() => {
+        mutationInFlight.current = false;
+      });
+    }
+    return api(path, { method, body, token });
+  };
 
   const shareLink = `${window.location.origin}/share/${trip.id}`;
   const copyShare = async () => {
@@ -1113,7 +1187,7 @@ function TripDetail({
   return (
     <main className="trip-page">
       <section className="trip-hero">
-        <img src={trip.cover} alt={trip.title} />
+        <img src={trip.cover} alt={trip.title} onError={onImgError} />
         <div className="trip-hero-shade" />
         <div className="trip-hero-content">
           <button className="back-link" onClick={() => goHome("discover")}>
@@ -1405,6 +1479,8 @@ function ItineraryTab({
             <input
               required
               placeholder="City name"
+              aria-label="City name"
+              maxLength={80}
               value={stopForm.cityName}
               onChange={(e) => setStopForm({ ...stopForm, cityName: e.target.value })}
             />
@@ -1491,7 +1567,8 @@ function ItineraryTab({
                           )
                         : openAuth()
                     }
-                    aria-label="Vote for activity"
+                    aria-label={`Vote for ${a.title}`}
+                    aria-pressed={Boolean(voted)}
                   >
                     <Heart size={16} fill={voted ? "currentColor" : "none"} />{" "}
                     {a.votes.length}
@@ -1549,6 +1626,8 @@ function ItineraryTab({
             <input
               required
               placeholder="e.g. Sunset boat ride"
+              aria-label="Activity title"
+              maxLength={140}
               value={actForm.title}
               onChange={(e) => setActForm({ ...actForm, title: e.target.value })}
             />
@@ -1614,6 +1693,7 @@ function ItineraryTab({
               <input
                 type="number"
                 min="0"
+                step="0.01"
                 placeholder="1500"
                 value={actForm.estimatedCost}
                 onChange={(e) =>
@@ -1736,8 +1816,8 @@ function BudgetTab({ trip, budget, expenses, members, canEdit, refresh, call }) 
               <div>
                 <strong>{e.title}</strong>
                 <span>
-                  {CATEGORY_META[e.category].label} · paid by {nameOf(e.paidBy)} · split{" "}
-                  {e.splitAmong.length} ways
+                  {(CATEGORY_META[e.category] || { label: e.category }).label} · paid by{" "}
+                  {nameOf(e.paidBy)} · split {e.splitAmong.length} ways
                 </span>
               </div>
               <b>{inr(e.amount)}</b>
@@ -1779,6 +1859,8 @@ function BudgetTab({ trip, budget, expenses, members, canEdit, refresh, call }) 
               <input
                 required
                 placeholder="e.g. Fuel + tolls"
+                aria-label="Expense title"
+                maxLength={140}
                 value={form.title}
                 onChange={(e) => setForm({ ...form, title: e.target.value })}
               />
@@ -1788,7 +1870,8 @@ function BudgetTab({ trip, budget, expenses, members, canEdit, refresh, call }) 
                   <input
                     required
                     type="number"
-                    min="1"
+                    min="0.01"
+                    step="0.01"
                     value={form.amount}
                     onChange={(e) => setForm({ ...form, amount: e.target.value })}
                   />
@@ -1920,6 +2003,8 @@ function PackingTab({ trip, packing, canEdit, refresh, call }) {
             <input
               required
               placeholder="Add custom item…"
+              aria-label="Custom packing item"
+              maxLength={120}
               value={label}
               onChange={(e) => setLabel(e.target.value)}
             />
@@ -2000,11 +2085,11 @@ function CrewTab({ trip, members, isOwner, refresh, call, showToast }) {
         {members.map((m) => (
           <article className="crew-row" key={m.id}>
             <span className="avatar">
-              {(m.name || m.email).charAt(0).toUpperCase()}
+              {(m.name || m.email || "?").charAt(0).toUpperCase()}
             </span>
             <div>
               <strong>{m.name}</strong>
-              <span>{m.email}</span>
+              {m.email && <span>{m.email}</span>}
             </div>
             <span className={`role-badge role-${m.role}`}>
               {m.role === "owner" && <Crown size={13} />} {m.role}
@@ -2052,6 +2137,8 @@ function CrewTab({ trip, members, isOwner, refresh, call, showToast }) {
             required
             type="email"
             placeholder="friend@example.com"
+            aria-label="Invite email"
+            maxLength={120}
             value={email}
             onChange={(e) => setEmail(e.target.value)}
           />
@@ -2073,12 +2160,20 @@ function CrewTab({ trip, members, isOwner, refresh, call, showToast }) {
 }
 
 function Modal({ title, onClose, children }) {
+  useEffect(() => {
+    const onKey = (e) => {
+      if (e.key === "Escape") onClose();
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [onClose]);
   return (
     <div className="modal-backdrop" onClick={onClose}>
       <div
         className="modal"
         onClick={(e) => e.stopPropagation()}
         role="dialog"
+        aria-modal="true"
         aria-label={title}
       >
         <button className="icon-btn modal-close" onClick={onClose} aria-label="Close">
@@ -2098,8 +2193,11 @@ function AuthModal({ onClose, onAuth, showToast }) {
     email: "organizer@globetrotter.demo",
     password: "travel123",
   });
+  const [busy, setBusy] = useState(false);
   const submit = async (e) => {
     e.preventDefault();
+    if (busy) return;
+    setBusy(true);
     try {
       const data = await api(
         mode === "login" ? "/api/auth/login" : "/api/auth/register",
@@ -2111,6 +2209,8 @@ function AuthModal({ onClose, onAuth, showToast }) {
       onAuth(data);
     } catch (error) {
       showToast(error.message, "error");
+    } finally {
+      setBusy(false);
     }
   };
   return (
@@ -2144,12 +2244,15 @@ function AuthModal({ onClose, onAuth, showToast }) {
           <input
             required
             type="password"
+            minLength={mode === "register" ? 8 : undefined}
+            maxLength={128}
+            autoComplete={mode === "register" ? "new-password" : "current-password"}
             value={form.password}
             onChange={(e) => setForm({ ...form, password: e.target.value })}
           />
         </label>
-        <button className="btn btn-coral btn-lg">
-          {mode === "login" ? "Sign in" : "Create account"}
+        <button className="btn btn-coral btn-lg" disabled={busy}>
+          {busy ? "Please wait…" : mode === "login" ? "Sign in" : "Create account"}
         </button>
         <p className="muted small center">
           Demo pre-filled — just tap Sign in. Or{" "}
@@ -2177,8 +2280,11 @@ function CreateTripModal({ token, onClose, onCreated, showToast }) {
     isPublic: true,
     stopsText: "Ahmedabad, Udaipur, Jaipur",
   });
+  const [busy, setBusy] = useState(false);
   const submit = async (e) => {
     e.preventDefault();
+    if (busy) return;
+    setBusy(true);
     try {
       const data = await api("/api/trips", {
         method: "POST",
@@ -2196,6 +2302,8 @@ function CreateTripModal({ token, onClose, onCreated, showToast }) {
       onCreated(data);
     } catch (error) {
       showToast(error.message, "error");
+    } finally {
+      setBusy(false);
     }
   };
   return (
@@ -2205,6 +2313,7 @@ function CreateTripModal({ token, onClose, onCreated, showToast }) {
           Trip title
           <input
             required
+            maxLength={120}
             placeholder="e.g. Royal Rajasthan Road Trip"
             value={form.title}
             onChange={(e) => setForm({ ...form, title: e.target.value })}
@@ -2249,7 +2358,7 @@ function CreateTripModal({ token, onClose, onCreated, showToast }) {
             Total budget (₹)
             <input
               type="number"
-              min="1000"
+              min="0"
               step="500"
               value={form.totalBudget}
               onChange={(e) => setForm({ ...form, totalBudget: e.target.value })}
@@ -2276,7 +2385,9 @@ function CreateTripModal({ token, onClose, onCreated, showToast }) {
           />
           Publish as public template (others can clone it)
         </label>
-        <button className="btn btn-coral btn-lg">Create trip 🗺️</button>
+        <button className="btn btn-coral btn-lg" disabled={busy}>
+          {busy ? "Creating…" : "Create trip 🗺️"}
+        </button>
       </form>
     </Modal>
   );
