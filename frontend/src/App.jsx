@@ -36,6 +36,38 @@ import {
 
 const API = "";
 const inr = (n) => "₹" + Math.round(Number(n) || 0).toLocaleString("en-IN");
+const addDays = (iso, days) => {
+  const date = new Date(`${iso}T00:00:00Z`);
+  date.setUTCDate(date.getUTCDate() + days);
+  return date.toISOString().slice(0, 10);
+};
+// Next stop defaults: day after the last stop departs, +2 days, capped at trip end.
+const defaultStopDates = (trip, stops) => {
+  const last = stops.length ? stops[stops.length - 1].departureDate : null;
+  const arrivalDate = last ? addDays(last, 1) : trip.startDate;
+  const departureDate =
+    arrivalDate <= trip.endDate
+      ? addDays(arrivalDate, 2) <= trip.endDate
+        ? addDays(arrivalDate, 2)
+        : trip.endDate
+      : addDays(arrivalDate, 2);
+  return { arrivalDate, departureDate };
+};
+const stopDateWarnings = (stops, arrivalDate, departureDate) => {
+  const warnings = [];
+  if (departureDate < arrivalDate)
+    warnings.push("Departure is before arrival — swap those dates.");
+  for (const s of stops) {
+    if (arrivalDate < s.departureDate && departureDate > s.arrivalDate)
+      warnings.push(
+        `Overlaps ${s.cityName} (${fmtDate(s.arrivalDate)} → ${fmtDate(s.departureDate)}).`,
+      );
+  }
+  const last = stops.length ? stops[stops.length - 1] : null;
+  if (last && arrivalDate > addDays(last.departureDate, 1))
+    warnings.push(`Gap after ${last.cityName} — some nights have no stop.`);
+  return warnings;
+};
 const fmtDate = (s) =>
   s
     ? new Date(`${s}T00:00:00`).toLocaleDateString("en-IN", {
@@ -514,7 +546,7 @@ function Home({ discover, filters, setFilters, openTrip, cloneTrip, user, onCrea
   };
   const tags = [
     ["all", "All trips"],
-    ["under-10000", "Under ₹10,000"],
+    ["under-10000", "Under ₹10k"],
     ["weekend", "Weekend trips"],
     ["5-day", "5-Day road trips"],
     ["beach", "Beach"],
@@ -623,18 +655,21 @@ function Home({ discover, filters, setFilters, openTrip, cloneTrip, user, onCrea
               </button>
             ))}
           </div>
-          <select
-            className="budget-select"
-            value={filters.maxBudget}
-            onChange={(e) => setFilters({ ...filters, maxBudget: e.target.value })}
-            aria-label="Maximum budget"
-          >
-            <option value="">Any budget</option>
-            <option value="10000">Under ₹10,000</option>
-            <option value="20000">Under ₹20,000</option>
-            <option value="30000">Under ₹30,000</option>
-            <option value="50000">Under ₹50,000</option>
-          </select>
+          <label className="budget-filter">
+            <span>Budget</span>
+            <select
+              className="budget-select"
+              value={filters.maxBudget}
+              onChange={(e) => setFilters({ ...filters, maxBudget: e.target.value })}
+              aria-label="Maximum budget"
+            >
+              <option value="">Any budget</option>
+              <option value="10000">≤ ₹10k</option>
+              <option value="20000">≤ ₹20k</option>
+              <option value="30000">≤ ₹30k</option>
+              <option value="50000">≤ ₹50k</option>
+            </select>
+          </label>
         </div>
 
         {discover.length === 0 ? (
@@ -1052,7 +1087,7 @@ function TripDetail({
       <div className="trip-tabs" role="tablist">
         {[
           ["itinerary", "Itinerary", MapPin],
-          ["budget", "Budget & Split", Wallet],
+          ["budget", "Budget", Wallet],
           ["simulator", "Simulator", TrendingUp],
           ["packing", "Packing", Backpack],
           ["crew", "Crew", Users],
@@ -1139,11 +1174,22 @@ function ItineraryTab({
   call,
   openAuth,
 }) {
-  const [stopForm, setStopForm] = useState({
+  const [stopForm, setStopForm] = useState(() => ({
     cityName: "",
-    arrivalDate: trip.startDate,
-    departureDate: trip.endDate,
-  });
+    ...defaultStopDates(trip, stops),
+  }));
+  const formWarnings = stopDateWarnings(
+    stops,
+    stopForm.arrivalDate,
+    stopForm.departureDate,
+  );
+  const sequenceWarnings = stops.flatMap((s, i) =>
+    i === 0
+      ? []
+      : stopDateWarnings(stops.slice(0, i), s.arrivalDate, s.departureDate).map(
+          (w) => `${s.cityName}: ${w}`,
+        ),
+  );
   const [actForm, setActForm] = useState({
     title: "",
     category: "sightseeing",
@@ -1218,6 +1264,11 @@ function ItineraryTab({
             <p className="muted">No stops yet — add your first city.</p>
           )}
         </div>
+        {sequenceWarnings.map((w) => (
+          <p className="stop-warning" key={w}>
+            ⚠️ {w}
+          </p>
+        ))}
 
         {canEdit && (
           <form
@@ -1233,7 +1284,13 @@ function ItineraryTab({
                   () => null,
                 );
                 if (fresh) refresh(Promise.resolve(fresh));
-                setStopForm({ ...stopForm, cityName: "" });
+                setStopForm({
+                  cityName: "",
+                  ...defaultStopDates(trip, [
+                    ...stops,
+                    { departureDate: stopForm.departureDate },
+                  ]),
+                });
               }
             }}
           >
@@ -1266,6 +1323,11 @@ function ItineraryTab({
                 />
               </label>
             </div>
+            {formWarnings.map((w) => (
+              <p className="stop-warning" key={w}>
+                ⚠️ {w} You can still add it.
+              </p>
+            ))}
             <button className="btn btn-dark btn-sm">
               <Plus size={15} /> Add stop
             </button>
