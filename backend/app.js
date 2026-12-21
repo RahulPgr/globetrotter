@@ -535,13 +535,26 @@ app.post("/api/trips", requireAuth, (req, res) => {
     role: "owner",
     status: "active",
   });
-  (Array.isArray(b.stops) ? b.stops.slice(0, 20) : []).forEach((city, i) => {
+  const cityStops = (Array.isArray(b.stops) ? b.stops.slice(0, 20) : []).filter(
+    (city) => cleanStr(city, 80),
+  );
+  const tripDays = Math.max(
+    0,
+    Math.round((Date.parse(trip.endDate) - Date.parse(trip.startDate)) / 86400000),
+  );
+  cityStops.forEach((city, i) => {
+    // Split the trip sequentially: each stop departs the day the next arrives.
+    const from = Math.floor((tripDays * i) / cityStops.length);
+    const to =
+      i === cityStops.length - 1
+        ? tripDays
+        : Math.floor((tripDays * (i + 1)) / cityStops.length);
     db.stops.push({
       id: uid("stop"),
       tripId: trip.id,
       cityName: cleanStr(city, 80),
-      arrivalDate: trip.startDate,
-      departureDate: trip.endDate,
+      arrivalDate: shiftDate(trip.startDate, from),
+      departureDate: shiftDate(trip.startDate, Math.max(from, to)),
       orderIndex: i,
       notes: "",
     });
@@ -679,18 +692,47 @@ app.post("/api/trips/:id/stops", requireAuth, (req, res) => {
   const { db, trip } = loaded;
   const b = req.body || {};
   if (!cleanStr(b.cityName, 80)) return fail(res, 400, "City name is required.");
+  const existing = db.stops
+    .filter((s) => s.tripId === trip.id)
+    .sort((a, c) => a.orderIndex - c.orderIndex);
+  // Default: day after the last stop departs, for 2 days, capped at trip end.
+  const lastDeparture = existing.length
+    ? existing[existing.length - 1].departureDate
+    : null;
+  const defaultArrival = lastDeparture ? shiftDate(lastDeparture, 1) : trip.startDate;
+  const defaultDeparture =
+    defaultArrival <= trip.endDate
+      ? shiftDate(defaultArrival, 2) <= trip.endDate
+        ? shiftDate(defaultArrival, 2)
+        : trip.endDate
+      : shiftDate(defaultArrival, 2);
+  const arrivalDate = validDate(b.arrivalDate) ? b.arrivalDate : defaultArrival;
+  const departureDate = validDate(b.departureDate) ? b.departureDate : defaultDeparture;
+  if (departureDate < arrivalDate)
+    return fail(res, 400, "Departure date must be on or after arrival date.");
+  const warnings = [];
+  for (const s of existing) {
+    if (arrivalDate < s.departureDate && departureDate > s.arrivalDate)
+      warnings.push(
+        `Dates overlap with ${s.cityName} — you can't be in two places at once.`,
+      );
+  }
+  if (lastDeparture && arrivalDate > shiftDate(lastDeparture, 1))
+    warnings.push(
+      `There's a gap after ${existing[existing.length - 1].cityName} — some nights have no stop.`,
+    );
   const stop = {
     id: uid("stop"),
     tripId: trip.id,
     cityName: cleanStr(b.cityName, 80),
-    arrivalDate: validDate(b.arrivalDate) ? b.arrivalDate : trip.startDate,
-    departureDate: validDate(b.departureDate) ? b.departureDate : trip.endDate,
-    orderIndex: db.stops.filter((s) => s.tripId === trip.id).length,
+    arrivalDate,
+    departureDate,
+    orderIndex: existing.length,
     notes: cleanStr(b.notes, 300),
   };
   db.stops.push(stop);
   saveDb();
-  res.status(201).json({ stop });
+  res.status(201).json({ stop, warnings });
 });
 
 app.patch("/api/trips/:id/stops/:stopId", requireAuth, (req, res) => {

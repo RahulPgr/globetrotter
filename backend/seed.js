@@ -196,7 +196,7 @@ export function buildSeed() {
       {
         city: "Udaipur",
         from: 0,
-        to: 2,
+        to: 3,
         notes: "Lake Pichola golden hour",
         activities: [
           [
@@ -220,7 +220,7 @@ export function buildSeed() {
           ],
           ["Rooftop thali dinner", "food", 1, "20:00", "21:30", 2100, null],
           ["Sajjangarh Monsoon Palace", "sightseeing", 2, "10:00", "12:30", 1200, null],
-          ["Heritage haveli stay (2 nights)", "stay", 0, "15:00", "23:59", 7600, 7200],
+          ["Heritage haveli stay (3 nights)", "stay", 0, "15:00", "23:59", 7600, 7200],
         ],
       },
       {
@@ -325,7 +325,7 @@ export function buildSeed() {
       {
         city: "Manali",
         from: 0,
-        to: 2,
+        to: 3,
         activities: [
           ["Old Manali café crawl", "food", 0, "16:00", "19:00", 1200, null],
           [
@@ -386,7 +386,7 @@ export function buildSeed() {
       {
         city: "Kochi",
         from: 0,
-        to: 1,
+        to: 2,
         activities: [
           [
             "Fort Kochi Chinese fishing nets",
@@ -447,7 +447,7 @@ export function buildSeed() {
       {
         city: "Kevadia",
         from: 0,
-        to: 1,
+        to: 2,
         activities: [
           [
             "Statue of Unity viewing gallery",
@@ -500,7 +500,7 @@ export function buildSeed() {
       {
         city: "Mumbai",
         from: 0,
-        to: 0,
+        to: 1,
         activities: [
           ["Marine Drive sunrise", "sightseeing", 0, "06:30", "08:00", 0, 0],
           ["Bandra café brunch", "food", 0, "10:00", "12:00", 1600, null],
@@ -544,7 +544,7 @@ export function buildSeed() {
   });
 
   return {
-    seedVersion: 3,
+    seedVersion: 4,
     users,
     sessions: [],
     trips,

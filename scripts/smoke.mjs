@@ -120,6 +120,50 @@ try {
   check("create trip", created.status === 201);
   const tripId = created.data.trip.id;
   const stopId = created.data.stops[0].id;
+  check(
+    "create-trip stops split sequentially",
+    created.data.stops[0].arrivalDate === "2027-02-01" &&
+      created.data.stops[0].departureDate === created.data.stops[1].arrivalDate &&
+      created.data.stops[1].departureDate === "2027-02-04",
+    JSON.stringify(created.data.stops.map((s) => [s.arrivalDate, s.departureDate])),
+  );
+  const defaultStop = await req(`/api/trips/${tripId}/stops`, {
+    method: "POST",
+    token,
+    body: { cityName: "Jalor" },
+  });
+  check(
+    "add-stop defaults day after last departure +2",
+    defaultStop.status === 201 &&
+      defaultStop.data.stop.arrivalDate === "2027-02-05" &&
+      defaultStop.data.stop.departureDate === "2027-02-07" &&
+      defaultStop.data.warnings.length === 0,
+    JSON.stringify(defaultStop.data),
+  );
+  const overlapStop = await req(`/api/trips/${tripId}/stops`, {
+    method: "POST",
+    token,
+    body: {
+      cityName: "Overlap City",
+      arrivalDate: "2027-02-01",
+      departureDate: "2027-02-04",
+    },
+  });
+  check(
+    "overlapping stop warns but saves",
+    overlapStop.status === 201 && overlapStop.data.warnings.length > 0,
+    JSON.stringify(overlapStop.data.warnings),
+  );
+  const badStop = await req(`/api/trips/${tripId}/stops`, {
+    method: "POST",
+    token,
+    body: {
+      cityName: "Backwards",
+      arrivalDate: "2027-02-10",
+      departureDate: "2027-02-09",
+    },
+  });
+  check("departure before arrival rejected", badStop.status === 400);
 
   const act1 = await req(`/api/trips/${tripId}/activities`, {
     method: "POST",
@@ -307,6 +351,24 @@ try {
     "seed trips have zero time conflicts",
     seedConflicts === 0,
     `(${seedConflicts})`,
+  );
+
+  // Seed stop dates must be sequential: next arrival == previous departure.
+  let seedDateIssues = 0;
+  for (const t of discover.data.trips) {
+    const full = await req(`/api/trips/${t.id}`);
+    const stops = [...(full.data.stops || [])].sort(
+      (a, b) => a.orderIndex - b.orderIndex,
+    );
+    stops.forEach((s, i) => {
+      if (s.departureDate < s.arrivalDate) seedDateIssues += 1;
+      if (i > 0 && s.arrivalDate !== stops[i - 1].departureDate) seedDateIssues += 1;
+    });
+  }
+  check(
+    "seed stop dates sequential, no gaps/overlaps",
+    seedDateIssues === 0,
+    `(${seedDateIssues})`,
   );
 
   // Stateless token: a fresh server instance (different DB file, like another

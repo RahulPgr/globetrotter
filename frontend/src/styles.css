@@ -2077,3 +2077,143 @@ select {
   padding: 0.45rem 0.25rem;
   min-height: 38px;
 }
+
+/* ===== Filters + marquee fix pass ===== */
+/* Marquee: text must never wrap/shrink away inside the flex track */
+.marquee-track {
+  flex-wrap: nowrap;
+  will-change: transform;
+}
+.marquee-track span {
+  flex: none;
+  white-space: nowrap;
+  color: #2a0e04;
+  font-size: 0.95rem;
+  line-height: 1.2;
+}
+@media (prefers-reduced-motion: reduce) {
+  .marquee-track {
+    animation: none !important;
+    transform: none !important;
+  }
+}
+/* Budget filter: clearly labelled, distinct from chips */
+.budget-filter {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.55rem;
+  font-weight: 800;
+  font-size: 0.85rem;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.budget-filter .budget-select {
+  border-color: var(--coral);
+  background-color: #fff4ec;
+  color: var(--ink);
+}
+/* No fade masks eating text anywhere */
+.filter-chips,
+.trip-tabs {
+  mask-image: none;
+  -webkit-mask-image: none;
+}
+@media (max-width: 700px) {
+  .marquee {
+    transform: none;
+    margin-top: 0;
+    padding: 0.65rem 0;
+    max-width: 100%;
+  }
+  .filters {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas:
+      "search"
+      "chips"
+      "budget";
+    gap: 0.65rem;
+  }
+  .filter-chips {
+    width: 100%;
+    padding: 0.2rem 0.05rem;
+    scroll-padding-inline: 0.05rem;
+  }
+  .budget-filter {
+    grid-area: budget;
+    justify-self: start;
+  }
+  .budget-filter .budget-select {
+    max-width: none;
+    min-height: 40px;
+    padding: 0.45rem 2rem 0.45rem 0.85rem;
+  }
+  /* Hero polaroid must not sit on the headline text */
+  .card-a {
+    width: 92px;
+    top: 8.5vh;
+    right: 3vw;
+    opacity: 0.55;
+  }
+}
+
+/* Trip screen mobile polish: wider stop text, all tabs visible */
+@media (max-width: 560px) {
+  .route-node {
+    gap: 0.65rem;
+    padding: 0.8rem 0.85rem;
+  }
+  .route-dot {
+    width: 36px;
+    height: 36px;
+    font-size: 0.9rem;
+  }
+  .route-node-body {
+    min-width: 0;
+  }
+  .route-node-body strong {
+    font-size: 1.15rem;
+  }
+  .route-node-body span {
+    font-size: 0.82rem;
+    white-space: nowrap;
+  }
+  .route-node-body p {
+    font-size: 0.88rem;
+  }
+  .node-actions {
+    gap: 0.15rem;
+    flex: none;
+  }
+  .node-actions button {
+    width: 30px;
+    height: 30px;
+    min-width: 30px;
+    min-height: 30px;
+  }
+  .trip-tabs {
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    overflow-x: visible;
+    gap: 0.3rem;
+    padding-inline: 0.7rem;
+  }
+  .trip-tabs button {
+    flex-direction: column;
+    justify-content: center;
+    gap: 0.15rem;
+    padding: 0.45rem 0.1rem;
+    font-size: 0.72rem;
+    min-height: 52px;
+  }
+}
+.stop-warning {
+  margin: 0.6rem 0 0;
+  padding: 0.55rem 0.8rem;
+  border-radius: 12px;
+  background: #fff3d6;
+  border: 1px solid #f2c14e;
+  color: #7a5200;
+  font-size: 0.88rem;
+  font-weight: 600;
+}
