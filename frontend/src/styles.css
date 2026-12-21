@@ -2343,3 +2343,43 @@ select {
   color: #fff;
   font-size: 1rem;
 }
+
+/* Hidden-bug hunt: long user text must never overflow small screens. */
+.trip-card-title,
+.trip-desc,
+.trip-route,
+.trip-hero h1,
+.trip-hero-route,
+.trip-hero-desc,
+.activity-body strong,
+.activity-body span,
+.expense-row strong,
+.expense-row span,
+.settle-row span,
+.crew-row strong,
+.crew-row span,
+.route-node-body strong,
+.route-node-body p,
+.pack-item span,
+.account-head strong,
+.account-head span {
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.expense-row,
+.settle-row,
+.crew-row,
+.activity,
+.route-node {
+  min-width: 0;
+}
+.expense-row > div,
+.crew-row > div,
+.activity-body,
+.route-node-body {
+  min-width: 0;
+  flex: 1;
+}
+img {
+  max-width: 100%;
+}

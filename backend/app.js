@@ -10,6 +10,7 @@ import { hashPassword, verifyPassword } from "./seed.js";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const app = express();
 app.disable("x-powered-by");
+if (process.env.VERCEL) app.set("trust proxy", 1);
 
 const CATEGORIES = ["transport", "stay", "food", "activities"];
 const ACTIVITY_CATEGORIES = ["sightseeing", "transit", "stay", "food", "activities"];
@@ -33,10 +34,14 @@ app.use((req, res, next) => {
   next();
 });
 const LOCAL_ORIGINS = new Set([
-  "http://localhost:5173",
-  "http://127.0.0.1:5173",
-  "http://localhost:4173",
-  "http://127.0.0.1:4173",
+  ...(process.env.VERCEL || process.env.NODE_ENV === "production"
+    ? []
+    : [
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+        "http://localhost:4173",
+        "http://127.0.0.1:4173",
+      ]),
   ...(process.env.CLIENT_ORIGIN || "")
     .split(",")
     .map((o) => o.trim())
@@ -74,44 +79,108 @@ app.use(express.json({ limit: "256kb" }));
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
+// Only strings (and finite numbers) are text; objects/arrays/booleans are not
+// silently stringified into "[object Object]" titles or ₹1 budgets.
 const cleanStr = (v, max) =>
-  String(v ?? "")
+  (typeof v === "string"
+    ? v
+    : typeof v === "number" && Number.isFinite(v)
+      ? String(v)
+      : ""
+  )
     .trim()
     .slice(0, max);
-const validDate = (v) => DATE_RE.test(v || "") && !Number.isNaN(Date.parse(v));
-const validMoney = (v) =>
-  Number.isFinite(Number(v)) && Number(v) >= 0 && Number(v) <= 10000000;
+// Strict calendar date: 2027-02-30 must not roll over to March, and absurd
+// years (0001 / 9999) are rejected so trip lengths stay sane.
+const validDate = (v) => {
+  if (typeof v !== "string" || !DATE_RE.test(v)) return false;
+  const [y, m, d] = v.split("-").map(Number);
+  if (y < 2000 || y > 2100) return false;
+  const date = new Date(Date.UTC(y, m - 1, d));
+  return (
+    date.getUTCFullYear() === y &&
+    date.getUTCMonth() === m - 1 &&
+    date.getUTCDate() === d
+  );
+};
+const validMoney = (v) => {
+  if (typeof v !== "number" && typeof v !== "string") return false;
+  if (typeof v === "string" && !/^-?\d+(\.\d+)?$/.test(v.trim())) return false;
+  const n = Number(v);
+  return Number.isFinite(n) && n >= 0 && n <= 10000000;
+};
+const roundPaise = (v) => Math.round(Number(v) * 100) / 100;
+const DEFAULT_COVER =
+  "https://images.unsplash.com/photo-1488646953014-85cb44e25828?auto=format&fit=crop&w=1400&q=80";
 const safeCover = (v) => {
   const url = cleanStr(v, 500);
-  return /^https:\/\//i.test(url)
-    ? url
-    : "https://images.unsplash.com/photo-1488646953014-85cb44e25828?auto=format&fit=crop&w=1400&q=80";
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === "https:" && parsed.hostname.includes(".")
+      ? url
+      : DEFAULT_COVER;
+  } catch {
+    return DEFAULT_COVER;
+  }
 };
 const cleanTags = (v) =>
   Array.isArray(v)
-    ? v
-        .filter((t) => typeof t === "string")
-        .map((t) => cleanStr(t, 30))
-        .filter(Boolean)
-        .slice(0, 10)
+    ? [
+        ...new Set(
+          v
+            .filter((t) => typeof t === "string")
+            .map((t) => cleanStr(t, 30).toLowerCase())
+            .filter(Boolean),
+        ),
+      ].slice(0, 10)
     : [];
 
 // Login/register rate limit (per instance; slows brute force on demo).
 const authAttempts = new Map();
 function rateLimitAuth(req, res, next) {
   const key = `${req.ip || "unknown"}:${cleanStr((req.body || {}).email, 120).toLowerCase()}`;
+  req.authRateKey = key;
   const now = Date.now();
   const hits = (authAttempts.get(key) || []).filter((t) => now - t < 10 * 60 * 1000);
+  authAttempts.set(key, hits);
   if (hits.length >= 12) {
     return res
       .status(429)
       .json({ message: "Too many attempts. Wait a few minutes and try again." });
   }
-  hits.push(now);
-  authAttempts.set(key, hits);
-  if (authAttempts.size > 5000) authAttempts.clear();
   next();
 }
+// Only failed attempts count, so legitimate repeated sign-ins never lock a
+// user out; a successful sign-in clears the counter.
+function noteAuthFailure(req) {
+  if (!req.authRateKey) return;
+  const hits = authAttempts.get(req.authRateKey) || [];
+  hits.push(Date.now());
+  authAttempts.set(req.authRateKey, hits);
+  if (authAttempts.size > 5000) authAttempts.clear();
+}
+function clearAuthFailures(req) {
+  if (req.authRateKey) authAttempts.delete(req.authRateKey);
+}
+// Generous write limiter: stops clone/create spam loops without affecting
+// normal clicking (600 writes / 10 min per IP).
+const writeAttempts = new Map();
+function rateLimitWrites(req, res, next) {
+  if (req.method === "GET" || req.path.startsWith("/auth/")) return next();
+  const key = req.ip || "unknown";
+  const now = Date.now();
+  const hits = (writeAttempts.get(key) || []).filter((t) => now - t < 10 * 60 * 1000);
+  if (hits.length >= 600) {
+    return res
+      .status(429)
+      .json({ message: "Too many changes in a short time. Wait a few minutes." });
+  }
+  hits.push(now);
+  writeAttempts.set(key, hits);
+  if (writeAttempts.size > 5000) writeAttempts.clear();
+  next();
+}
+app.use("/api", rateLimitWrites);
 
 const uid = (p) => `${p}_${crypto.randomBytes(8).toString("hex")}`;
 const fail = (res, status, message) => res.status(status).json({ message });
@@ -145,7 +214,9 @@ function signToken(user) {
   return `${payload}.${sig}`;
 }
 function verifyToken(token) {
-  const [payload, sig] = String(token || "").split(".");
+  const parts = String(token || "").split(".");
+  if (parts.length !== 2) return null;
+  const [payload, sig] = parts;
   if (!payload || !sig) return null;
   const expected = crypto
     .createHmac("sha256", AUTH_SECRET)
@@ -156,7 +227,15 @@ function verifyToken(token) {
   if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
   try {
     const data = JSON.parse(Buffer.from(payload, "base64url").toString());
-    if (!data.sub || data.exp < Math.floor(Date.now() / 1000)) return null;
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (
+      typeof data.sub !== "string" ||
+      !data.sub ||
+      typeof data.exp !== "number" ||
+      data.exp < nowSec ||
+      (typeof data.iat === "number" && data.iat > nowSec + 60)
+    )
+      return null;
     return data;
   } catch {
     return null;
@@ -169,14 +248,28 @@ function authUser(req) {
   const db = getDb();
   // Demo/seed users exist on every instance; a freshly registered user may
   // not exist in this instance's ephemeral DB yet — trust the signed claims.
-  return (
-    db.users.find((u) => u.id === claims.sub) || {
-      id: claims.sub,
-      name: claims.name || "Traveller",
-      email: claims.email || "",
-      avatarUrl: "",
-    }
-  );
+  const user = db.users.find((u) => u.id === claims.sub) || {
+    id: claims.sub,
+    name: claims.name || "Traveller",
+    email: claims.email || "",
+    avatarUrl: "",
+  };
+  // Claim pending invites for this verified email. Registration claims them
+  // too, but an account created on another serverless instance (or before
+  // the invite was sent) only ever logs in here — without this, the invite
+  // would never activate.
+  if (user.email) {
+    let claimed = false;
+    db.members.forEach((m) => {
+      if (m.status === "invited" && m.email === user.email.toLowerCase()) {
+        m.userId = user.id;
+        m.status = "active";
+        claimed = true;
+      }
+    });
+    if (claimed) saveDb();
+  }
+  return user;
 }
 function requireAuth(req, res, next) {
   req.user = authUser(req);
@@ -245,12 +338,28 @@ function tripSummary(db, trip, user) {
   };
 }
 
-function budgetFor(db, trip) {
+function budgetFor(db, trip, includeSettlements = true) {
   const memberIds = db.members
     .filter((m) => m.tripId === trip.id && m.status === "active" && m.userId)
     .map((m) => m.userId);
+  // Category caps must sum exactly to the (rounded) total budget: give the
+  // rounding remainder to the largest-share categories first.
+  const roundedBudget = Math.round(trip.totalBudget);
+  const caps = {};
+  let capAssigned = 0;
+  CATEGORIES.forEach((category) => {
+    caps[category] = Math.floor(roundedBudget * CAP_SHARES[category]);
+    capAssigned += caps[category];
+  });
+  for (const category of [...CATEGORIES].sort(
+    (a, b) => CAP_SHARES[b] - CAP_SHARES[a],
+  )) {
+    if (capAssigned >= roundedBudget) break;
+    caps[category] += 1;
+    capAssigned += 1;
+  }
   const categories = CATEGORIES.map((category) => {
-    const cap = Math.round(trip.totalBudget * CAP_SHARES[category]);
+    const cap = caps[category];
     const acts = db.activities.filter(
       (a) => a.tripId === trip.id && categoryOf(a.category) === category,
     );
@@ -260,72 +369,90 @@ function budgetFor(db, trip) {
       .filter((e) => e.tripId === trip.id && e.category === category)
       .reduce((sum, e) => sum + e.amount, 0);
     const actual = Math.max(actualFromActivities, expenseTotal);
-    const pct = cap ? Math.round((actual / cap) * 100) : 0;
+    const pct = cap ? Math.round((actual / cap) * 100) : actual > 0 ? 100 : 0;
     return {
       category,
       cap,
-      estimated,
-      actual,
+      estimated: roundPaise(estimated),
+      actual: roundPaise(actual),
       pct,
-      alert: pct >= 80,
+      // Exact comparison: 79.6% displays as 80% but must not alert yet.
+      alert: cap > 0 && actual >= cap * 0.8,
       over: actual > cap,
     };
   });
   const totalEstimated = categories.reduce((s, c) => s + c.estimated, 0);
   const totalActual = categories.reduce((s, c) => s + c.actual, 0);
 
-  // Who owes whom from shared expenses.
+  // Who owes whom from shared expenses, in integer paise so a ₹100 split
+  // 3 ways settles to the exact paisa (33.34 + 33.33 + 33.33) instead of
+  // rounding each share to whole rupees and losing money. Participants who
+  // were later removed from the trip keep their balance — removing a member
+  // must not erase debts.
   const balances = {};
   memberIds.forEach((id) => (balances[id] = 0));
   db.expenses
     .filter((e) => e.tripId === trip.id)
     .forEach((e) => {
-      const split = (e.splitAmong || []).filter((id) => id in balances);
-      if (!split.length || !(e.paidBy in balances)) return;
-      balances[e.paidBy] += e.amount;
-      split.forEach((id) => (balances[id] -= e.amount / split.length));
+      const split = [...new Set(e.splitAmong || [])].filter(Boolean);
+      if (!split.length || !e.paidBy) return;
+      const amountPaise = Math.round(e.amount * 100);
+      if (!(e.paidBy in balances)) balances[e.paidBy] = 0;
+      balances[e.paidBy] += amountPaise;
+      const baseShare = Math.floor(amountPaise / split.length);
+      let remainder = amountPaise - baseShare * split.length;
+      split.forEach((id) => {
+        if (!(id in balances)) balances[id] = 0;
+        balances[id] -= baseShare + (remainder > 0 ? 1 : 0);
+        if (remainder > 0) remainder -= 1;
+      });
     });
   const nameOf = (id) => {
     const u = db.users.find((x) => x.id === id);
     return u ? u.name : "Member";
   };
   const debtors = Object.entries(balances)
-    .filter(([, v]) => v < -0.5)
+    .filter(([, v]) => v < 0)
     .map(([id, v]) => ({ id, amount: -v }));
   const creditors = Object.entries(balances)
-    .filter(([, v]) => v > 0.5)
+    .filter(([, v]) => v > 0)
     .map(([id, v]) => ({ id, amount: v }));
   const settlements = [];
   let di = 0;
   let ci = 0;
   while (di < debtors.length && ci < creditors.length) {
     const pay = Math.min(debtors[di].amount, creditors[ci].amount);
-    settlements.push({
-      from: debtors[di].id,
-      fromName: nameOf(debtors[di].id),
-      to: creditors[ci].id,
-      toName: nameOf(creditors[ci].id),
-      amount: Math.round(pay),
-    });
+    if (pay > 0) {
+      settlements.push({
+        from: debtors[di].id,
+        fromName: nameOf(debtors[di].id),
+        to: creditors[ci].id,
+        toName: nameOf(creditors[ci].id),
+        amount: pay / 100,
+      });
+    }
     debtors[di].amount -= pay;
     creditors[ci].amount -= pay;
-    if (debtors[di].amount < 0.5) di += 1;
-    if (creditors[ci].amount < 0.5) ci += 1;
+    if (debtors[di].amount === 0) di += 1;
+    if (creditors[ci].amount === 0) ci += 1;
   }
   return {
     totalBudget: trip.totalBudget,
-    totalEstimated,
-    totalActual,
-    remaining: trip.totalBudget - totalActual,
+    totalEstimated: roundPaise(totalEstimated),
+    totalActual: roundPaise(totalActual),
+    remaining: roundPaise(trip.totalBudget - totalActual),
     memberCount: Math.max(1, memberIds.length),
     perPersonBudget: Math.round(trip.totalBudget / Math.max(1, memberIds.length)),
     categories,
-    balances: Object.entries(balances).map(([userId, amount]) => ({
-      userId,
-      name: nameOf(userId),
-      amount: Math.round(amount),
-    })),
-    settlements,
+    // Settlements/balances are crew-only; public viewers see category totals.
+    balances: includeSettlements
+      ? Object.entries(balances).map(([userId, amount]) => ({
+          userId,
+          name: nameOf(userId),
+          amount: amount / 100,
+        }))
+      : [],
+    settlements: includeSettlements ? settlements : [],
   };
 }
 function categoryOf(activityCategory) {
@@ -361,9 +488,12 @@ function fullTrip(db, trip, user) {
           ...(isCrew ? { email: m.email } : {}),
         };
       }),
-    expenses: db.expenses.filter((e) => e.tripId === trip.id),
+    // Shared expenses (who paid what) are crew-only, even on public trips.
+    expenses: tripRole(db, trip, user)
+      ? db.expenses.filter((e) => e.tripId === trip.id)
+      : [],
     packing: db.packing.filter((p) => p.tripId === trip.id),
-    budget: budgetFor(db, trip),
+    budget: budgetFor(db, trip, Boolean(tripRole(db, trip, user))),
   };
 }
 
@@ -417,7 +547,9 @@ app.get("/api/health", (_req, res) =>
 
 app.get("/api/discover", optionalAuth, (req, res) => {
   const db = getDb();
-  const { search = "", maxBudget, maxDays, tag } = req.query;
+  const search =
+    typeof req.query.search === "string" ? req.query.search.slice(0, 120) : "";
+  const { maxBudget, maxDays, tag } = req.query;
   let trips = db.trips
     .filter((t) => t.isPublic)
     .map((t) => tripSummary(db, t, req.user));
@@ -428,15 +560,19 @@ app.get("/api/discover", optionalAuth, (req, res) => {
         t.title.toLowerCase().includes(q) ||
         t.description.toLowerCase().includes(q) ||
         t.stops.join(" ").toLowerCase().includes(q) ||
-        t.tags.join(" ").includes(q),
+        t.tags.join(" ").toLowerCase().includes(q),
     );
   }
-  if (maxBudget) trips = trips.filter((t) => t.totalBudget <= Number(maxBudget));
-  if (maxDays) trips = trips.filter((t) => t.days <= Number(maxDays));
+  // Invalid filter values are ignored rather than emptying the results.
+  if (maxBudget && Number.isFinite(Number(maxBudget)) && Number(maxBudget) >= 0)
+    trips = trips.filter((t) => t.totalBudget <= Number(maxBudget));
+  if (maxDays && Number.isFinite(Number(maxDays)) && Number(maxDays) > 0)
+    trips = trips.filter((t) => t.days <= Number(maxDays));
   if (tag === "under-10000") trips = trips.filter((t) => t.totalBudget <= 10000);
   else if (tag === "weekend") trips = trips.filter((t) => t.days <= 3);
   else if (tag === "5-day") trips = trips.filter((t) => t.days >= 5);
-  else if (tag) trips = trips.filter((t) => t.tags.includes(tag));
+  else if (typeof tag === "string" && tag)
+    trips = trips.filter((t) => t.tags.includes(tag.toLowerCase()));
   res.json({ trips });
 });
 
@@ -444,16 +580,17 @@ app.get("/api/discover", optionalAuth, (req, res) => {
 app.post("/api/auth/register", rateLimitAuth, (req, res) => {
   const db = getDb();
   const { name, email, password } = req.body || {};
-  const cleanEmail = String(email || "")
-    .trim()
-    .toLowerCase();
+  const cleanEmail = typeof email === "string" ? email.trim().toLowerCase() : "";
   if (
+    typeof name !== "string" ||
     !cleanStr(name, 80) ||
+    cleanEmail.length > 120 ||
     !EMAIL_RE.test(cleanEmail) ||
-    !password ||
-    String(password).length < 8 ||
-    String(password).length > 128
+    typeof password !== "string" ||
+    password.length < 8 ||
+    password.length > 128
   ) {
+    noteAuthFailure(req);
     return fail(
       res,
       400,
@@ -461,6 +598,7 @@ app.post("/api/auth/register", rateLimitAuth, (req, res) => {
     );
   }
   if (db.users.some((u) => u.email === cleanEmail)) {
+    noteAuthFailure(req);
     return fail(res, 409, "An account with this email already exists.");
   }
   const user = {
@@ -480,6 +618,7 @@ app.post("/api/auth/register", rateLimitAuth, (req, res) => {
     }
   });
   const token = signToken(user);
+  clearAuthFailures(req);
   saveDb();
   res.status(201).json({ user: publicUser(user), token });
 });
@@ -487,19 +626,21 @@ app.post("/api/auth/register", rateLimitAuth, (req, res) => {
 app.post("/api/auth/login", rateLimitAuth, (req, res) => {
   const db = getDb();
   const { email, password } = req.body || {};
-  const user = db.users.find(
-    (u) =>
-      u.email ===
-      String(email || "")
-        .trim()
-        .toLowerCase(),
-  );
+  const user =
+    typeof email === "string"
+      ? db.users.find((u) => u.email === email.trim().toLowerCase())
+      : null;
   const DUMMY_HASH = "scrypt:00000000000000000000000000000000:" + "0".repeat(128);
-  if (!verifyPassword(password || "", user ? user.passwordHash : DUMMY_HASH) || !user) {
+  if (
+    typeof password !== "string" ||
+    !verifyPassword(password, user ? user.passwordHash : DUMMY_HASH) ||
+    !user
+  ) {
+    noteAuthFailure(req);
     return fail(res, 401, "Incorrect email or password.");
   }
   const token = signToken(user);
-  saveDb();
+  clearAuthFailures(req);
   res.json({ user: publicUser(user), token });
 });
 
@@ -525,11 +666,14 @@ app.post("/api/trips", requireAuth, (req, res) => {
   const db = getDb();
   const b = req.body || {};
   if (
+    typeof b.title !== "string" ||
     !cleanStr(b.title, 120) ||
     !validDate(b.startDate) ||
     !validDate(b.endDate) ||
     b.endDate < b.startDate ||
-    (b.totalBudget !== undefined && !validMoney(b.totalBudget))
+    daysBetween(b.startDate, b.endDate) > 1096 ||
+    (b.totalBudget !== undefined && !validMoney(b.totalBudget)) ||
+    (b.isPublic !== undefined && typeof b.isPublic !== "boolean")
   ) {
     return fail(
       res,
@@ -545,7 +689,9 @@ app.post("/api/trips", requireAuth, (req, res) => {
     cover: safeCover(b.cover),
     startDate: b.startDate,
     endDate: b.endDate,
-    totalBudget: Number(b.totalBudget) || 20000,
+    // An explicit ₹0 budget stays ₹0; only an absent budget defaults.
+    totalBudget:
+      b.totalBudget === undefined ? 20000 : roundPaise(Number(b.totalBudget)),
     isPublic: Boolean(b.isPublic),
     season: ["winter", "summer", "monsoon", "spring"].includes(b.season)
       ? b.season
@@ -564,7 +710,7 @@ app.post("/api/trips", requireAuth, (req, res) => {
     status: "active",
   });
   const cityStops = (Array.isArray(b.stops) ? b.stops.slice(0, 20) : []).filter(
-    (city) => cleanStr(city, 80),
+    (city) => typeof city === "string" && cleanStr(city, 80),
   );
   const tripDays = Math.max(
     0,
@@ -609,28 +755,41 @@ app.patch("/api/trips/:id", requireAuth, (req, res) => {
   if (!loaded) return;
   const { db, trip } = loaded;
   const b = req.body || {};
-  if (b.title !== undefined && cleanStr(b.title, 120))
-    trip.title = cleanStr(b.title, 120);
-  if (b.description !== undefined) trip.description = cleanStr(b.description, 600);
-  if (b.cover !== undefined) trip.cover = safeCover(b.cover);
-  if (b.startDate !== undefined && validDate(b.startDate)) trip.startDate = b.startDate;
-  if (b.endDate !== undefined && validDate(b.endDate)) trip.endDate = b.endDate;
-  if (trip.endDate < trip.startDate) {
-    return fail(res, 400, "End date must be after start date.");
-  }
-  if (["winter", "summer", "monsoon", "spring"].includes(b.season)) {
-    trip.season = b.season;
-  }
-  if (b.totalBudget !== undefined)
-    trip.totalBudget = validMoney(b.totalBudget)
-      ? Number(b.totalBudget)
-      : trip.totalBudget;
+  // Validate everything before mutating: a rejected PATCH must leave the
+  // trip untouched (previously fields changed even on 400/403 responses).
   if (b.isPublic !== undefined) {
+    if (typeof b.isPublic !== "boolean")
+      return fail(res, 400, "isPublic must be true or false.");
     if (tripRole(db, trip, req.user) !== "owner") {
       return fail(res, 403, "Only the organizer can publish or unpublish.");
     }
-    trip.isPublic = Boolean(b.isPublic);
   }
+  if (b.title !== undefined && (typeof b.title !== "string" || !cleanStr(b.title, 120)))
+    return fail(res, 400, "Title cannot be empty.");
+  if (b.startDate !== undefined && !validDate(b.startDate))
+    return fail(res, 400, "Invalid start date.");
+  if (b.endDate !== undefined && !validDate(b.endDate))
+    return fail(res, 400, "Invalid end date.");
+  const nextStart = b.startDate !== undefined ? b.startDate : trip.startDate;
+  const nextEnd = b.endDate !== undefined ? b.endDate : trip.endDate;
+  if (nextEnd < nextStart) return fail(res, 400, "End date must be after start date.");
+  if (daysBetween(nextStart, nextEnd) > 1096)
+    return fail(res, 400, "Trips can be at most 3 years long.");
+  if (b.totalBudget !== undefined && !validMoney(b.totalBudget))
+    return fail(res, 400, "Invalid budget.");
+  if (
+    b.season !== undefined &&
+    !["winter", "summer", "monsoon", "spring"].includes(b.season)
+  )
+    return fail(res, 400, "Invalid season.");
+  if (b.title !== undefined) trip.title = cleanStr(b.title, 120);
+  if (b.description !== undefined) trip.description = cleanStr(b.description, 600);
+  if (b.cover !== undefined) trip.cover = safeCover(b.cover);
+  trip.startDate = nextStart;
+  trip.endDate = nextEnd;
+  if (b.season !== undefined) trip.season = b.season;
+  if (b.totalBudget !== undefined) trip.totalBudget = roundPaise(Number(b.totalBudget));
+  if (b.isPublic !== undefined) trip.isPublic = b.isPublic;
   if (Array.isArray(b.tags)) trip.tags = cleanTags(b.tags);
   saveDb();
   res.json(fullTrip(db, trip, req.user));
@@ -652,6 +811,12 @@ app.post("/api/trips/:id/clone", requireAuth, (req, res) => {
   const loaded = loadTrip(req, res, "read");
   if (!loaded) return;
   const { db, trip } = loaded;
+  // Cloning makes you owner of the copy (free to publish it), so a private
+  // trip may only be cloned by its organizer — otherwise a viewer could
+  // clone a private trip and publish the copy.
+  if (!trip.isPublic && tripRole(db, trip, req.user) !== "owner") {
+    return fail(res, 403, "Only the organizer can clone a private trip.");
+  }
   const newStart = validDate((req.body || {}).startDate)
     ? req.body.startDate
     : trip.startDate;
@@ -660,7 +825,10 @@ app.post("/api/trips/:id/clone", requireAuth, (req, res) => {
     ...trip,
     id: uid("trip"),
     ownerId: req.user.id,
-    title: `${trip.title} (Remix)`,
+    title: (trip.title.endsWith(" (Remix)")
+      ? trip.title
+      : `${trip.title} (Remix)`
+    ).slice(0, 120),
     startDate: shiftDate(trip.startDate, delta),
     endDate: shiftDate(trip.endDate, delta),
     isPublic: false,
@@ -697,7 +865,7 @@ app.post("/api/trips/:id/clone", requireAuth, (req, res) => {
         ...a,
         id: uid("activity"),
         tripId: clone.id,
-        stopId: stopIdMap[a.stopId] || a.stopId,
+        stopId: stopIdMap[a.stopId] || null,
         date: shiftDate(a.date, delta),
         actualCost: null,
         votes: [],
@@ -719,7 +887,17 @@ app.post("/api/trips/:id/stops", requireAuth, (req, res) => {
   if (!loaded) return;
   const { db, trip } = loaded;
   const b = req.body || {};
-  if (!cleanStr(b.cityName, 80)) return fail(res, 400, "City name is required.");
+  if (typeof b.cityName !== "string" || !cleanStr(b.cityName, 80))
+    return fail(res, 400, "City name is required.");
+  if (
+    (b.arrivalDate !== undefined &&
+      b.arrivalDate !== "" &&
+      !validDate(b.arrivalDate)) ||
+    (b.departureDate !== undefined &&
+      b.departureDate !== "" &&
+      !validDate(b.departureDate))
+  )
+    return fail(res, 400, "Invalid stop dates.");
   const existing = db.stops
     .filter((s) => s.tripId === trip.id)
     .sort((a, c) => a.orderIndex - c.orderIndex);
@@ -755,7 +933,9 @@ app.post("/api/trips/:id/stops", requireAuth, (req, res) => {
     cityName: cleanStr(b.cityName, 80),
     arrivalDate,
     departureDate,
-    orderIndex: existing.length,
+    orderIndex: existing.length
+      ? Math.max(...existing.map((x) => x.orderIndex)) + 1
+      : 0,
     notes: cleanStr(b.notes, 300),
   };
   db.stops.push(stop);
@@ -770,10 +950,23 @@ app.patch("/api/trips/:id/stops/:stopId", requireAuth, (req, res) => {
   const stop = db.stops.find((s) => s.id === req.params.stopId && s.tripId === trip.id);
   if (!stop) return fail(res, 404, "Stop not found.");
   const b = req.body || {};
-  if (b.cityName !== undefined && cleanStr(b.cityName, 80))
-    stop.cityName = cleanStr(b.cityName, 80);
-  if (validDate(b.arrivalDate)) stop.arrivalDate = b.arrivalDate;
-  if (validDate(b.departureDate)) stop.departureDate = b.departureDate;
+  if (
+    b.cityName !== undefined &&
+    (typeof b.cityName !== "string" || !cleanStr(b.cityName, 80))
+  )
+    return fail(res, 400, "City name cannot be empty.");
+  if (b.arrivalDate !== undefined && !validDate(b.arrivalDate))
+    return fail(res, 400, "Invalid arrival date.");
+  if (b.departureDate !== undefined && !validDate(b.departureDate))
+    return fail(res, 400, "Invalid departure date.");
+  const nextArrival = b.arrivalDate !== undefined ? b.arrivalDate : stop.arrivalDate;
+  const nextDeparture =
+    b.departureDate !== undefined ? b.departureDate : stop.departureDate;
+  if (nextDeparture < nextArrival)
+    return fail(res, 400, "Departure date must be on or after arrival date.");
+  if (b.cityName !== undefined) stop.cityName = cleanStr(b.cityName, 80);
+  stop.arrivalDate = nextArrival;
+  stop.departureDate = nextDeparture;
   if (b.notes !== undefined) stop.notes = cleanStr(b.notes, 300);
   let datesResynced = false;
   if (b.move === "up" || b.move === "down") {
@@ -807,6 +1000,12 @@ app.delete("/api/trips/:id/stops/:stopId", requireAuth, (req, res) => {
   db.activities = db.activities.filter(
     (a) => !(a.stopId === req.params.stopId && a.tripId === trip.id),
   );
+  // Reindex so orderIndex stays 0..n-1 (gaps caused duplicate indexes and
+  // broken reordering after the next stop was added).
+  db.stops
+    .filter((s) => s.tripId === trip.id)
+    .sort((a, c) => a.orderIndex - c.orderIndex)
+    .forEach((s, i) => (s.orderIndex = i));
   saveDb();
   res.json(fullTrip(db, trip, req.user));
 });
@@ -818,6 +1017,7 @@ app.post("/api/trips/:id/activities", requireAuth, (req, res) => {
   const { db, trip } = loaded;
   const b = req.body || {};
   if (
+    typeof b.title !== "string" ||
     !cleanStr(b.title, 140) ||
     !validDate(b.date) ||
     !TIME_RE.test(b.startTime || "") ||
@@ -825,7 +1025,12 @@ app.post("/api/trips/:id/activities", requireAuth, (req, res) => {
     b.endTime <= b.startTime ||
     (b.estimatedCost !== undefined &&
       b.estimatedCost !== "" &&
-      !validMoney(b.estimatedCost))
+      b.estimatedCost !== null &&
+      !validMoney(b.estimatedCost)) ||
+    (b.actualCost !== undefined &&
+      b.actualCost !== "" &&
+      b.actualCost !== null &&
+      !validMoney(b.actualCost))
   ) {
     return fail(
       res,
@@ -833,21 +1038,36 @@ app.post("/api/trips/:id/activities", requireAuth, (req, res) => {
       "Title, valid date and start/end times (end after start) are required.",
     );
   }
+  // An explicitly supplied stop must belong to this trip; silently filing
+  // the activity under a different city hides user/API mistakes.
+  let stopId = null;
+  if (b.stopId) {
+    const stop = db.stops.find((s) => s.id === b.stopId && s.tripId === trip.id);
+    if (!stop) return fail(res, 400, "That stop does not belong to this trip.");
+    stopId = stop.id;
+  } else {
+    const first = db.stops
+      .filter((s) => s.tripId === trip.id)
+      .sort((a, c) => a.orderIndex - c.orderIndex)[0];
+    stopId = first ? first.id : null;
+  }
   const activity = {
     id: uid("activity"),
     tripId: trip.id,
-    stopId:
-      db.stops.find((s) => s.id === b.stopId && s.tripId === trip.id)?.id ||
-      (db.stops.find((s) => s.tripId === trip.id) || {}).id ||
-      null,
+    stopId,
     title: cleanStr(b.title, 140),
     category: ACTIVITY_CATEGORIES.includes(b.category) ? b.category : "activities",
     date: b.date,
     startTime: b.startTime,
     endTime: b.endTime,
-    estimatedCost: Number(b.estimatedCost) || 0,
+    estimatedCost:
+      b.estimatedCost === "" || b.estimatedCost == null
+        ? 0
+        : roundPaise(Number(b.estimatedCost)),
     actualCost:
-      b.actualCost === "" || b.actualCost == null ? null : Number(b.actualCost),
+      b.actualCost === "" || b.actualCost == null
+        ? null
+        : roundPaise(Number(b.actualCost)),
     votes: [],
     suggestedBy: req.user.id,
     status: b.status === "suggested" ? "suggested" : "confirmed",
@@ -874,26 +1094,55 @@ app.patch("/api/trips/:id/activities/:activityId", requireAuth, (req, res) => {
   );
   if (!activity) return fail(res, 404, "Activity not found.");
   const b = req.body || {};
-  if (b.title !== undefined && cleanStr(b.title, 140))
-    activity.title = cleanStr(b.title, 140);
+  // Validate the merged result before mutating anything.
+  if (b.title !== undefined && (typeof b.title !== "string" || !cleanStr(b.title, 140)))
+    return fail(res, 400, "Title cannot be empty.");
+  if (b.date !== undefined && !validDate(b.date))
+    return fail(res, 400, "Invalid date.");
+  if (b.startTime !== undefined && !TIME_RE.test(b.startTime || ""))
+    return fail(res, 400, "Invalid start time.");
+  if (b.endTime !== undefined && !TIME_RE.test(b.endTime || ""))
+    return fail(res, 400, "Invalid end time.");
+  const nextStart = b.startTime !== undefined ? b.startTime : activity.startTime;
+  const nextEnd = b.endTime !== undefined ? b.endTime : activity.endTime;
+  if (nextEnd <= nextStart) return fail(res, 400, "End time must be after start time.");
+  if (
+    b.stopId !== undefined &&
+    b.stopId !== null &&
+    !db.stops.some((st) => st.id === b.stopId && st.tripId === trip.id)
+  )
+    return fail(res, 400, "That stop does not belong to this trip.");
+  if (
+    b.estimatedCost !== undefined &&
+    b.estimatedCost !== "" &&
+    b.estimatedCost !== null &&
+    !validMoney(b.estimatedCost)
+  )
+    return fail(res, 400, "Invalid estimated cost.");
+  if (
+    b.actualCost !== undefined &&
+    b.actualCost !== "" &&
+    b.actualCost !== null &&
+    !validMoney(b.actualCost)
+  )
+    return fail(res, 400, "Invalid actual cost.");
+  if (b.title !== undefined) activity.title = cleanStr(b.title, 140);
   if (ACTIVITY_CATEGORIES.includes(b.category)) activity.category = b.category;
-  if (validDate(b.date)) activity.date = b.date;
-  if (TIME_RE.test(b.startTime || "")) activity.startTime = b.startTime;
-  if (TIME_RE.test(b.endTime || "")) activity.endTime = b.endTime;
-  if (activity.endTime <= activity.startTime) {
-    return fail(res, 400, "End time must be after start time.");
-  }
+  if (b.date !== undefined) activity.date = b.date;
+  activity.startTime = nextStart;
+  activity.endTime = nextEnd;
   if (["confirmed", "suggested"].includes(b.status)) activity.status = b.status;
-  if (db.stops.some((st) => st.id === b.stopId && st.tripId === trip.id)) {
-    activity.stopId = b.stopId;
-  }
+  if (b.stopId !== undefined) activity.stopId = b.stopId;
   if (b.estimatedCost !== undefined)
-    activity.estimatedCost = validMoney(b.estimatedCost)
-      ? Number(b.estimatedCost)
-      : activity.estimatedCost;
+    activity.estimatedCost =
+      b.estimatedCost === "" || b.estimatedCost === null
+        ? 0
+        : roundPaise(Number(b.estimatedCost));
   if (b.actualCost !== undefined) {
     activity.actualCost =
-      b.actualCost === "" || b.actualCost === null ? null : Number(b.actualCost);
+      b.actualCost === "" || b.actualCost === null
+        ? null
+        : roundPaise(Number(b.actualCost));
   }
   const conflicts = db.activities.filter(
     (a) => a.tripId === trip.id && a.id !== activity.id && overlaps(a, activity),
@@ -911,6 +1160,10 @@ app.delete("/api/trips/:id/activities/:activityId", requireAuth, (req, res) => {
   const loaded = loadTrip(req, res, "edit");
   if (!loaded) return;
   const { db, trip } = loaded;
+  if (
+    !db.activities.some((a) => a.id === req.params.activityId && a.tripId === trip.id)
+  )
+    return fail(res, 404, "Activity not found.");
   db.activities = db.activities.filter(
     (a) => !(a.id === req.params.activityId && a.tripId === trip.id),
   );
@@ -922,7 +1175,9 @@ app.post("/api/trips/:id/activities/:activityId/vote", requireAuth, (req, res) =
   const loaded = loadTrip(req, res, "read");
   if (!loaded) return;
   const { db, trip } = loaded;
-  if (!tripRole(db, trip, req.user)) return fail(res, 403, "Join this trip to vote.");
+  const role = tripRole(db, trip, req.user);
+  if (role !== "owner" && role !== "editor")
+    return fail(res, 403, "Only collaborators can vote on suggestions.");
   const activity = db.activities.find(
     (a) => a.id === req.params.activityId && a.tripId === trip.id,
   );
@@ -939,13 +1194,14 @@ app.post("/api/trips/:id/members", requireAuth, (req, res) => {
   const loaded = loadTrip(req, res, "owner");
   if (!loaded) return;
   const { db, trip } = loaded;
-  const email = String((req.body || {}).email || "")
-    .trim()
-    .toLowerCase();
-  const role = ["editor", "viewer"].includes((req.body || {}).role)
-    ? req.body.role
-    : "editor";
-  if (!EMAIL_RE.test(email)) return fail(res, 400, "A valid email is required.");
+  const rawEmail = (req.body || {}).email;
+  const email = typeof rawEmail === "string" ? rawEmail.trim().toLowerCase() : "";
+  const requestedRole = (req.body || {}).role;
+  if (requestedRole !== undefined && !["editor", "viewer"].includes(requestedRole))
+    return fail(res, 400, "Role must be editor or viewer.");
+  const role = requestedRole || "editor";
+  if (email.length > 120 || !EMAIL_RE.test(email))
+    return fail(res, 400, "A valid email is required.");
   if (db.members.some((m) => m.tripId === trip.id && m.email === email)) {
     return fail(res, 409, "This person is already on the trip.");
   }
@@ -982,6 +1238,14 @@ app.delete("/api/trips/:id/members/:memberId", requireAuth, (req, res) => {
   db.members = db.members.filter(
     (m) => !(m.id === req.params.memberId && m.tripId === trip.id),
   );
+  // Their votes go with them; expense balances intentionally stay (debts
+  // don't vanish when someone leaves the crew list).
+  if (member.userId) {
+    db.activities.forEach((a) => {
+      if (a.tripId === trip.id)
+        a.votes = (a.votes || []).filter((id) => id !== member.userId);
+    });
+  }
   saveDb();
   res.json(fullTrip(db, trip, req.user));
 });
@@ -992,25 +1256,31 @@ app.post("/api/trips/:id/expenses", requireAuth, (req, res) => {
   if (!loaded) return;
   const { db, trip } = loaded;
   const b = req.body || {};
-  if (!cleanStr(b.title, 140) || !(Number(b.amount) > 0) || !validMoney(b.amount)) {
+  const amount = validMoney(b.amount) ? roundPaise(Number(b.amount)) : 0;
+  if (typeof b.title !== "string" || !cleanStr(b.title, 140) || amount < 0.01) {
     return fail(res, 400, "Expense title and a positive amount are required.");
   }
+  if (b.date !== undefined && b.date !== "" && !validDate(b.date))
+    return fail(res, 400, "Invalid expense date.");
   const memberIds = db.members
     .filter((m) => m.tripId === trip.id && m.status === "active" && m.userId)
     .map((m) => m.userId);
+  if (b.paidBy && !memberIds.includes(b.paidBy))
+    return fail(res, 400, "Payer must be an active trip member.");
+  let splitAmong = memberIds;
+  if (Array.isArray(b.splitAmong) && b.splitAmong.length) {
+    if (b.splitAmong.some((id) => !memberIds.includes(id)))
+      return fail(res, 400, "Split members must be active trip members.");
+    splitAmong = [...new Set(b.splitAmong)];
+  }
   const expense = {
     id: uid("expense"),
     tripId: trip.id,
     title: cleanStr(b.title, 140),
     category: CATEGORIES.includes(b.category) ? b.category : "activities",
-    amount: Number(b.amount),
-    paidBy: memberIds.includes(b.paidBy) ? b.paidBy : req.user.id,
-    splitAmong: (() => {
-      const picked = Array.isArray(b.splitAmong)
-        ? b.splitAmong.filter((id) => memberIds.includes(id))
-        : [];
-      return picked.length ? [...new Set(picked)] : memberIds;
-    })(),
+    amount,
+    paidBy: b.paidBy || req.user.id,
+    splitAmong,
     date: validDate(b.date) ? b.date : new Date().toISOString().slice(0, 10),
   };
   db.expenses.push(expense);
@@ -1022,6 +1292,8 @@ app.delete("/api/trips/:id/expenses/:expenseId", requireAuth, (req, res) => {
   const loaded = loadTrip(req, res, "edit");
   if (!loaded) return;
   const { db, trip } = loaded;
+  if (!db.expenses.some((e) => e.id === req.params.expenseId && e.tripId === trip.id))
+    return fail(res, 404, "Expense not found.");
   db.expenses = db.expenses.filter(
     (e) => !(e.id === req.params.expenseId && e.tripId === trip.id),
   );
@@ -1081,10 +1353,18 @@ app.post("/api/trips/:id/packing/generate", requireAuth, (req, res) => {
   const loaded = loadTrip(req, res, "edit");
   if (!loaded) return;
   const { db, trip } = loaded;
-  const existing = new Set(
-    db.packing.filter((p) => p.tripId === trip.id).map((p) => p.label.toLowerCase()),
-  );
+  const existingItems = db.packing.filter((p) => p.tripId === trip.id);
+  const existing = new Set(existingItems.map((p) => p.label.toLowerCase()));
   packingSuggestions(db, trip).forEach(([label, category]) => {
+    // "N sets of clothes" changes with trip length; update the existing
+    // item instead of adding a second clothes entry on regeneration.
+    if (/sets of clothes$/.test(label)) {
+      const clothes = existingItems.find((p) => /sets of clothes$/i.test(p.label));
+      if (clothes) {
+        clothes.label = label;
+        return;
+      }
+    }
     if (!existing.has(label.toLowerCase())) {
       db.packing.push({
         id: uid("pack"),
@@ -1104,8 +1384,15 @@ app.post("/api/trips/:id/packing", requireAuth, (req, res) => {
   const loaded = loadTrip(req, res, "edit");
   if (!loaded) return;
   const { db, trip } = loaded;
-  const label = cleanStr((req.body || {}).label, 120);
+  const label =
+    typeof (req.body || {}).label === "string" ? cleanStr(req.body.label, 120) : "";
   if (!label) return fail(res, 400, "Item label is required.");
+  if (
+    db.packing.some(
+      (p) => p.tripId === trip.id && p.label.toLowerCase() === label.toLowerCase(),
+    )
+  )
+    return fail(res, 409, "That item is already on the packing list.");
   db.packing.push({
     id: uid("pack"),
     tripId: trip.id,
@@ -1126,7 +1413,9 @@ app.patch("/api/trips/:id/packing/:itemId", requireAuth, (req, res) => {
     (p) => p.id === req.params.itemId && p.tripId === trip.id,
   );
   if (!item) return fail(res, 404, "Packing item not found.");
-  item.checked = Boolean((req.body || {}).checked);
+  if (typeof (req.body || {}).checked !== "boolean")
+    return fail(res, 400, "checked must be true or false.");
+  item.checked = req.body.checked;
   saveDb();
   res.json(fullTrip(db, trip, req.user));
 });
@@ -1135,6 +1424,8 @@ app.delete("/api/trips/:id/packing/:itemId", requireAuth, (req, res) => {
   const loaded = loadTrip(req, res, "edit");
   if (!loaded) return;
   const { db, trip } = loaded;
+  if (!db.packing.some((p) => p.id === req.params.itemId && p.tripId === trip.id))
+    return fail(res, 404, "Packing item not found.");
   db.packing = db.packing.filter(
     (p) => !(p.id === req.params.itemId && p.tripId === trip.id),
   );
@@ -1149,6 +1440,7 @@ if (fs.existsSync(path.join(distPath, "index.html"))) {
   app.use((req, res, next) => {
     if (
       req.method !== "GET" ||
+      req.path === "/api" ||
       req.path.startsWith("/api/") ||
       path.extname(req.path)
     ) {
@@ -1159,11 +1451,12 @@ if (fs.existsSync(path.join(distPath, "index.html"))) {
 }
 app.use("/api", (_req, res) => fail(res, 404, "Endpoint not found."));
 app.use((error, _req, res, _next) => {
+  if (error.type === "entity.too.large" || error.statusCode === 413)
+    return fail(res, 413, "Request too large.");
   if (error.type === "entity.parse.failed" || error.statusCode === 400) {
     return fail(res, 400, "Invalid request data.");
   }
   if (error.statusCode === 403) return fail(res, 403, "Request not allowed.");
-  if (error.type === "entity.too.large") return fail(res, 413, "Request too large.");
   console.error(error);
   return fail(res, 500, "Something went wrong. Please try again.");
 });

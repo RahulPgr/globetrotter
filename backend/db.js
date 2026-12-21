@@ -22,7 +22,15 @@ export function getDb() {
       if (
         parsed &&
         parsed.seedVersion === 4 &&
-        Array.isArray(parsed.trips) &&
+        [
+          "users",
+          "trips",
+          "stops",
+          "activities",
+          "members",
+          "expenses",
+          "packing",
+        ].every((key) => Array.isArray(parsed[key])) &&
         parsed.trips.length
       ) {
         db = parsed;
@@ -41,7 +49,8 @@ export function saveDb() {
   if (!db) return;
   const file = dataFilePath();
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  const tmp = `${file}.tmp-${process.pid}`;
+  // Unique temp name: concurrent saves must not rename each other's file.
+  const tmp = `${file}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
   fs.writeFileSync(tmp, JSON.stringify(db, null, 2));
   fs.renameSync(tmp, file);
 }

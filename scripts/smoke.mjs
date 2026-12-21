@@ -470,6 +470,29 @@ try {
       vote2.status === 200,
       `status=${vote2.status}`,
     );
+    // Invite sent on this instance, account registered on another instance:
+    // logging in (not registering) here must still claim the invite.
+    await req(`/api/trips/${tripId}/members`, {
+      method: "POST",
+      token,
+      body: { email: "crossinstance@example.com", role: "editor" },
+    });
+    const reg2 = await fetch(`http://127.0.0.1:${port2}/api/auth/register`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        name: "Cross Instance",
+        email: "crossinstance@example.com",
+        password: "password123",
+      }),
+    });
+    const reg2Data = await reg2.json().catch(() => ({}));
+    const crossMine = await req("/api/trips/mine", { token: reg2Data.token });
+    check(
+      "invite claimed on login from another instance",
+      crossMine.status === 200 && crossMine.data.trips.some((t) => t.id === tripId),
+      `status=${crossMine.status}`,
+    );
   } finally {
     server2.kill();
     try {
@@ -534,6 +557,344 @@ try {
     headRes.headers.get("x-content-type-options") === "nosniff" &&
       Boolean(headRes.headers.get("content-security-policy")),
   );
+
+  // --- Hidden-bug hunt regressions ---
+  const feb30 = await req("/api/trips", {
+    method: "POST",
+    token,
+    body: { title: "Feb30", startDate: "2027-02-30", endDate: "2027-03-05" },
+  });
+  check("invalid calendar date rejected (no Feb 30 rollover)", feb30.status === 400);
+  const zeroBudget = await req("/api/trips", {
+    method: "POST",
+    token,
+    body: {
+      title: "Zero Budget",
+      startDate: "2027-05-01",
+      endDate: "2027-05-02",
+      totalBudget: 0,
+      tags: ["Beach", "BEACH", " beach "],
+    },
+  });
+  check(
+    "explicit zero budget kept + tags normalized/deduped",
+    zeroBudget.status === 201 &&
+      zeroBudget.data.trip.totalBudget === 0 &&
+      JSON.stringify(zeroBudget.data.trip.tags) === '["beach"]',
+    JSON.stringify(zeroBudget.data.trip),
+  );
+  const objectTitle = await req("/api/trips", {
+    method: "POST",
+    token,
+    body: {
+      title: { x: 1 },
+      startDate: "2027-05-01",
+      endDate: "2027-05-02",
+      totalBudget: true,
+    },
+  });
+  check("object title / boolean budget rejected", objectTitle.status === 400);
+  const oddBudget = await req("/api/trips", {
+    method: "POST",
+    token,
+    body: {
+      title: "Odd Budget Caps",
+      startDate: "2027-05-01",
+      endDate: "2027-05-02",
+      totalBudget: 10001,
+    },
+  });
+  check(
+    "category caps sum exactly to budget",
+    oddBudget.data.budget.categories.reduce((sum, c) => sum + c.cap, 0) === 10001,
+  );
+  const xssTrip = await req("/api/trips", {
+    method: "POST",
+    token,
+    body: {
+      title: `<script>alert(1)</script>${"x".repeat(200)}`,
+      startDate: "2027-05-01",
+      endDate: "2027-05-02",
+    },
+  });
+  check(
+    "XSS payload stored as plain text, title truncated to 120",
+    xssTrip.status === 201 && xssTrip.data.trip.title.length === 120,
+  );
+
+  const priv = await req("/api/trips", {
+    method: "POST",
+    token,
+    body: {
+      title: "Private Regression",
+      startDate: "2027-06-01",
+      endDate: "2027-06-03",
+      totalBudget: 5000,
+      isPublic: false,
+      stops: ["A", "B", "C"],
+    },
+  });
+  const privId = priv.data.trip.id;
+  await req(`/api/trips/${privId}/members`, {
+    method: "POST",
+    token,
+    body: { email: "collaborator@globetrotter.demo", role: "viewer" },
+  });
+  const privAct = await req(`/api/trips/${privId}/activities`, {
+    method: "POST",
+    token,
+    body: {
+      title: "Private act",
+      date: "2027-06-01",
+      startTime: "10:00",
+      endTime: "11:00",
+    },
+  });
+  const touching = await req(`/api/trips/${privId}/activities`, {
+    method: "POST",
+    token,
+    body: {
+      title: "Touching act",
+      date: "2027-06-01",
+      startTime: "11:00",
+      endTime: "12:00",
+    },
+  });
+  check(
+    "touching activity times do not conflict",
+    touching.status === 201 && !touching.data.conflictWarning,
+  );
+  const viewerVote = await req(
+    `/api/trips/${privId}/activities/${privAct.data.activity.id}/vote`,
+    { method: "POST", token: collabToken, body: {} },
+  );
+  check("viewer cannot vote", viewerVote.status === 403);
+  const viewerClone = await req(`/api/trips/${privId}/clone`, {
+    method: "POST",
+    token: collabToken,
+    body: {},
+  });
+  check("viewer cannot clone private trip", viewerClone.status === 403);
+  const negActual = await req(`/api/trips/${privId}/activities`, {
+    method: "POST",
+    token,
+    body: {
+      title: "Negative actual",
+      date: "2027-06-01",
+      startTime: "13:00",
+      endTime: "14:00",
+      actualCost: -5000,
+    },
+  });
+  check("negative actualCost rejected", negActual.status === 400);
+  const badStopId = await req(`/api/trips/${privId}/activities`, {
+    method: "POST",
+    token,
+    body: {
+      title: "Wrong city",
+      date: "2027-06-01",
+      startTime: "15:00",
+      endTime: "16:00",
+      stopId: "stop_from_another_trip",
+    },
+  });
+  check("foreign stopId rejected, not silently reassigned", badStopId.status === 400);
+  const failedPatch = await req(`/api/trips/${privId}`, {
+    method: "PATCH",
+    token,
+    body: { title: "MUTATED", startDate: "2027-06-10", endDate: "2027-06-01" },
+  });
+  const afterFailedPatch = await req(`/api/trips/${privId}`, { token });
+  check(
+    "failed trip PATCH leaves trip untouched",
+    failedPatch.status === 400 &&
+      afterFailedPatch.data.trip.title === "Private Regression" &&
+      afterFailedPatch.data.trip.startDate === "2027-06-01",
+  );
+  const stringPublic = await req(`/api/trips/${privId}`, {
+    method: "PATCH",
+    token,
+    body: { isPublic: "false" },
+  });
+  check('isPublic "false" string rejected', stringPublic.status === 400);
+  const backwardsStop = await req(
+    `/api/trips/${privId}/stops/${priv.data.stops[0].id}`,
+    {
+      method: "PATCH",
+      token,
+      body: { arrivalDate: "2027-06-05", departureDate: "2027-06-01" },
+    },
+  );
+  check(
+    "stop departure before arrival via PATCH rejected",
+    backwardsStop.status === 400,
+  );
+  await req(`/api/trips/${privId}/stops/${priv.data.stops[1].id}`, {
+    method: "DELETE",
+    token,
+  });
+  await req(`/api/trips/${privId}/stops`, {
+    method: "POST",
+    token,
+    body: { cityName: "D", arrivalDate: "2027-06-03", departureDate: "2027-06-04" },
+  });
+  const reindexed = await req(`/api/trips/${privId}`, { token });
+  check(
+    "stop orderIndex unique after delete + add",
+    new Set(reindexed.data.stops.map((x) => x.orderIndex)).size ===
+      reindexed.data.stops.length,
+    JSON.stringify(reindexed.data.stops.map((x) => [x.cityName, x.orderIndex])),
+  );
+  const failedActPatch = await req(
+    `/api/trips/${privId}/activities/${privAct.data.activity.id}`,
+    { method: "PATCH", token, body: { title: "MUTATED ACT", endTime: "09:00" } },
+  );
+  const afterActPatch = await req(`/api/trips/${privId}`, { token });
+  check(
+    "failed activity PATCH leaves activity untouched",
+    failedActPatch.status === 400 &&
+      afterActPatch.data.activities.find((a) => a.id === privAct.data.activity.id)
+        .title === "Private act",
+  );
+  const ownerInvite = await req(`/api/trips/${privId}/members`, {
+    method: "POST",
+    token,
+    body: { email: "sneaky@example.com", role: "owner" },
+  });
+  check("invite with owner role rejected", ownerInvite.status === 400);
+
+  // Paise-exact split + exact 80% alert + member-removal debts.
+  await req(`/api/trips/${privId}/members`, {
+    method: "POST",
+    token,
+    body: { email: "explorer@globetrotter.demo", role: "viewer" },
+  });
+  const split100 = await req(`/api/trips/${privId}/expenses`, {
+    method: "POST",
+    token,
+    body: { title: "Split 100", amount: 100, category: "food" },
+  });
+  check(
+    "₹100 split 3 ways settles paise-exact (33.33 + 33.33)",
+    split100.data.budget.settlements.length === 2 &&
+      split100.data.budget.settlements.every((x) => x.amount === 33.33) &&
+      Math.abs(split100.data.budget.balances.reduce((sum, b) => sum + b.amount, 0)) <
+        0.001,
+    JSON.stringify(split100.data.budget.settlements),
+  );
+  const tinyExpense = await req(`/api/trips/${privId}/expenses`, {
+    method: "POST",
+    token,
+    body: { title: "Sub-paise", amount: 0.001, category: "food" },
+  });
+  check("sub-paise expense rejected", tinyExpense.status === 400);
+  const hotel79 = await req(`/api/trips/${privId}/expenses`, {
+    method: "POST",
+    token,
+    body: { title: "Hotel 79.6%", amount: 1194, category: "stay" },
+  });
+  const stayCat = hotel79.data.budget.categories.find((c) => c.category === "stay");
+  check(
+    "80% alert is exact (79.6% shows 80% but does not alert)",
+    stayCat.pct === 80 && stayCat.alert === false,
+    JSON.stringify(stayCat),
+  );
+  const settleBefore = JSON.stringify(hotel79.data.budget.settlements);
+  const explorerMember = hotel79.data.members.find(
+    (m) => m.email === "explorer@globetrotter.demo",
+  );
+  const afterRemove = await req(`/api/trips/${privId}/members/${explorerMember.id}`, {
+    method: "DELETE",
+    token,
+  });
+  check(
+    "removing a member does not erase their debts",
+    JSON.stringify(afterRemove.data.budget.settlements) === settleBefore,
+  );
+
+  // Packing duplicates + regeneration.
+  await req(`/api/trips/${privId}/packing`, {
+    method: "POST",
+    token,
+    body: { label: "Socks" },
+  });
+  const dupPack = await req(`/api/trips/${privId}/packing`, {
+    method: "POST",
+    token,
+    body: { label: "socks" },
+  });
+  check("duplicate packing item rejected", dupPack.status === 409);
+  await req(`/api/trips/${privId}/packing/generate`, {
+    method: "POST",
+    token,
+    body: {},
+  });
+  await req(`/api/trips/${privId}`, {
+    method: "PATCH",
+    token,
+    body: { endDate: "2027-06-20" },
+  });
+  const regen = await req(`/api/trips/${privId}/packing/generate`, {
+    method: "POST",
+    token,
+    body: {},
+  });
+  check(
+    "packing regeneration keeps one clothes entry",
+    regen.data.packing.filter((x) => /sets of clothes/.test(x.label)).length === 1,
+  );
+  const stringChecked = await req(
+    `/api/trips/${privId}/packing/${regen.data.packing[0].id}`,
+    { method: "PATCH", token, body: { checked: "false" } },
+  );
+  check('packing checked "false" string rejected', stringChecked.status === 400);
+
+  for (const [label, path] of [
+    ["activity", `/api/trips/${privId}/activities/nope`],
+    ["expense", `/api/trips/${privId}/expenses/nope`],
+    ["packing item", `/api/trips/${privId}/packing/nope`],
+  ]) {
+    const del = await req(path, { method: "DELETE", token });
+    check(`delete nonexistent ${label} is 404`, del.status === 404);
+  }
+  const guestPublic = await req("/api/trips/trip_1");
+  check(
+    "guest does not see expenses/settlements/balances",
+    guestPublic.data.expenses.length === 0 &&
+      guestPublic.data.budget.settlements.length === 0 &&
+      guestPublic.data.budget.balances.length === 0,
+  );
+  const badFilter = await req("/api/discover?maxBudget=abc&maxDays=xyz");
+  check(
+    "invalid discover filters ignored, not emptying results",
+    badFilter.status === 200 && badFilter.data.trips.length >= 6,
+  );
+  const objectPassword = await req("/api/auth/register", {
+    method: "POST",
+    body: { name: "Obj", email: "obj@example.com", password: { a: 1 } },
+  });
+  check("register object password is 400, not 500", objectPassword.status === 400);
+  const arrayPassword = await req("/api/auth/login", {
+    method: "POST",
+    body: { email: "organizer@globetrotter.demo", password: ["travel123"] },
+  });
+  check("login array password is clean 401", arrayPassword.status === 401);
+  const tamperedToken = await req("/api/auth/me", { token: `${token}.extra` });
+  check("token with extra segment rejected", tamperedToken.status === 401);
+  await req("/api/auth/register", {
+    method: "POST",
+    body: { name: "Repeat", email: "repeat@example.com", password: "password123" },
+  });
+  let repeatLocked = false;
+  for (let i = 0; i < 13; i += 1) {
+    const l = await req("/api/auth/login", {
+      method: "POST",
+      body: { email: "repeat@example.com", password: "password123" },
+    });
+    if (l.status === 429) repeatLocked = true;
+  }
+  check("successful logins do not trigger rate limit", !repeatLocked);
+
   let rateLimited = false;
   for (let i = 0; i < 14; i += 1) {
     const r = await req("/api/auth/login", {
