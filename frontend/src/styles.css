@@ -2217,3 +2217,129 @@ select {
   font-size: 0.88rem;
   font-weight: 600;
 }
+
+/* ===== Account menu + dead-click polish ===== */
+.account-wrap {
+  position: relative;
+}
+.avatar-btn {
+  border: 2px solid rgba(255, 255, 255, 0.65);
+  cursor: pointer;
+  padding: 0;
+  font-size: 1rem;
+  box-shadow: 0 6px 18px rgba(13, 148, 136, 0.45);
+}
+.avatar-btn:active {
+  transform: scale(0.94);
+}
+.account-menu {
+  position: absolute;
+  top: calc(100% + 10px);
+  right: 0;
+  z-index: 90;
+  width: min(300px, calc(100vw - 24px));
+  background: linear-gradient(160deg, #fffdf8, #fff3e2);
+  color: var(--ink);
+  border: 1px solid rgba(255, 178, 94, 0.55);
+  border-radius: 20px;
+  box-shadow:
+    0 24px 60px rgba(4, 31, 29, 0.35),
+    0 0 0 4px rgba(255, 255, 255, 0.35);
+  padding: 0.6rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  animation: account-pop 0.16s ease-out;
+}
+@keyframes account-pop {
+  from {
+    opacity: 0;
+    transform: translateY(-6px) scale(0.98);
+  }
+}
+.account-head {
+  display: flex;
+  gap: 0.7rem;
+  align-items: center;
+  padding: 0.55rem 0.6rem 0.7rem;
+  border-bottom: 1px solid rgba(5, 46, 43, 0.1);
+  margin-bottom: 0.35rem;
+  min-width: 0;
+}
+.account-head > div {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.account-head strong {
+  font-size: 1rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.account-head span {
+  font-size: 0.82rem;
+  color: #5b6b68;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.account-head .account-role {
+  color: var(--coral);
+  font-weight: 800;
+  font-size: 0.74rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+.account-menu > button {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  width: 100%;
+  border: 0;
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  font-weight: 700;
+  text-align: left;
+  padding: 0.68rem 0.6rem;
+  border-radius: 12px;
+  cursor: pointer;
+  min-height: 44px;
+}
+.account-menu > button:hover,
+.account-menu > button:focus-visible {
+  background: rgba(255, 107, 74, 0.13);
+  outline: none;
+}
+.footer-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem 1.2rem;
+  justify-content: center;
+  margin: 1rem 0 0.4rem;
+}
+.footer-links button {
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+  padding: 0.45rem 0.2rem;
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+.node-actions button:disabled {
+  opacity: 0.32;
+  cursor: default;
+}
+@media (prefers-reduced-motion: reduce) {
+  .account-menu {
+    animation: none;
+  }
+}
+.account-head .avatar {
+  color: #fff;
+  font-size: 1rem;
+}

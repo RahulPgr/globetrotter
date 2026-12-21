@@ -195,6 +195,8 @@ export default function App() {
   const [createOpen, setCreateOpen] = useState(false);
   const [loading, setLoading] = useState(false);
   const [scrolled, setScrolled] = useState(false);
+  const [accountOpen, setAccountOpen] = useState(false);
+  const accountRef = useRef(null);
   const [filters, setFilters] = useState({ search: "", tag: "all", maxBudget: "" });
 
   const toastTimer = useRef(null);
@@ -298,7 +300,25 @@ export default function App() {
     setAuthOpen(false);
     showToast(`Welcome aboard, ${data.user.name.split(" ")[0]}! ✈️`, "success");
   };
+  useEffect(() => {
+    if (!accountOpen) return;
+    const onPointerDown = (e) => {
+      if (accountRef.current && !accountRef.current.contains(e.target))
+        setAccountOpen(false);
+    };
+    const onKey = (e) => {
+      if (e.key === "Escape") setAccountOpen(false);
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [accountOpen]);
+
   const logout = () => {
+    setAccountOpen(false);
     setUser(null);
     setToken("");
     localStorage.removeItem("gt_user");
@@ -362,9 +382,72 @@ export default function App() {
               >
                 <Plus size={16} /> <span className="new-trip-label">New Trip</span>
               </button>
-              <span className="avatar" title={user.name}>
-                {user.name.charAt(0)}
-              </span>
+              <div className="account-wrap" ref={accountRef}>
+                <button
+                  type="button"
+                  className="avatar avatar-btn"
+                  aria-label={`Account menu for ${user.name}`}
+                  aria-haspopup="menu"
+                  aria-expanded={accountOpen}
+                  onClick={() => setAccountOpen((open) => !open)}
+                >
+                  {user.name.charAt(0)}
+                </button>
+                {accountOpen && (
+                  <div className="account-menu" role="menu">
+                    <div className="account-head">
+                      <span className="avatar">{user.name.charAt(0)}</span>
+                      <div>
+                        <strong>{user.name}</strong>
+                        <span>{user.email}</span>
+                        <span className="account-role">
+                          {user.email.startsWith("organizer@")
+                            ? "Trip Organizer"
+                            : user.email.startsWith("collaborator@")
+                              ? "Trip Collaborator"
+                              : user.email.startsWith("explorer@")
+                                ? "Public Explorer"
+                                : "Traveller"}
+                        </span>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setAccountOpen(false);
+                        loadMine().catch(() => {});
+                        setView({ name: "mine" });
+                      }}
+                    >
+                      <Luggage size={17} /> My Trips
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setAccountOpen(false);
+                        setCreateOpen(true);
+                      }}
+                    >
+                      <Plus size={17} /> Create Trip
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setAccountOpen(false);
+                        goHome("discover");
+                      }}
+                    >
+                      <Compass size={17} /> Discover trips
+                    </button>
+                    <button type="button" role="menuitem" onClick={logout}>
+                      <LogOut size={17} /> Sign out
+                    </button>
+                  </div>
+                )}
+              </div>
               <button className="icon-btn" onClick={logout} aria-label="Sign out">
                 <LogOut size={18} />
               </button>
@@ -419,6 +502,26 @@ export default function App() {
           GlobeTrotter — plan multi-city trips, split every rupee fairly, clone
           community itineraries and pack like a pro.
         </p>
+        <nav className="footer-links" aria-label="Footer">
+          <button type="button" onClick={() => goHome("discover")}>
+            Discover trips
+          </button>
+          <button
+            type="button"
+            onClick={() => (user ? setView({ name: "mine" }) : setAuthOpen(true))}
+          >
+            My Trips
+          </button>
+          <button type="button" onClick={() => goHome("simulator")}>
+            Budget simulator
+          </button>
+          <button
+            type="button"
+            onClick={() => (user ? setCreateOpen(true) : setAuthOpen(true))}
+          >
+            Create a trip
+          </button>
+        </nav>
         <p className="footer-small">
           Demo accounts: organizer@globetrotter.demo / travel123 ·
           collaborator@globetrotter.demo / travel123
@@ -958,6 +1061,8 @@ function TripDetail({
       if (result && result.trip) setData(result);
       if (result && result.conflictWarning)
         showToast(`⚠️ ${result.conflictWarning}`, "error");
+      else if (result && result.datesResynced)
+        showToast("Dates updated to match new order 📅", "success");
       else if (successMessage) showToast(successMessage);
       return result;
     } catch (error) {
@@ -1223,6 +1328,7 @@ function ItineraryTab({
                 <span className="node-actions">
                   <button
                     aria-label="Move stop up"
+                    disabled={i === 0}
                     onClick={() =>
                       refresh(
                         call(`/api/trips/${trip.id}/stops/${stop.id}`, "PATCH", {
@@ -1235,6 +1341,7 @@ function ItineraryTab({
                   </button>
                   <button
                     aria-label="Move stop down"
+                    disabled={i === stops.length - 1}
                     onClick={() =>
                       refresh(
                         call(`/api/trips/${trip.id}/stops/${stop.id}`, "PATCH", {

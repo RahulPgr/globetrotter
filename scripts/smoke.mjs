@@ -165,6 +165,62 @@ try {
   });
   check("departure before arrival rejected", badStop.status === 400);
 
+  // Reorder resync: Jaipur moved to front must take the trip-start dates,
+  // preserving each stop's duration, activities shifting with their stop.
+  const reorderTrip = await req("/api/trips", {
+    method: "POST",
+    token,
+    body: {
+      title: "Reorder Dates Trip",
+      startDate: "2027-03-01",
+      endDate: "2027-03-06",
+      totalBudget: 30000,
+      stops: ["Ahmedabad", "Udaipur", "Jaipur"],
+    },
+  });
+  const rt = reorderTrip.data;
+  const jaipur = rt.stops[2];
+  const jaipurActivity = await req(`/api/trips/${rt.trip.id}/activities`, {
+    method: "POST",
+    token,
+    body: {
+      title: "Hawa Mahal",
+      category: "sightseeing",
+      date: jaipur.arrivalDate,
+      startTime: "09:00",
+      endTime: "11:00",
+      estimatedCost: 500,
+      stopId: jaipur.id,
+    },
+  });
+  check("reorder setup activity", jaipurActivity.status === 201);
+  await req(`/api/trips/${rt.trip.id}/stops/${jaipur.id}`, {
+    method: "PATCH",
+    token,
+    body: { move: "up" },
+  });
+  const moved = await req(`/api/trips/${rt.trip.id}/stops/${jaipur.id}`, {
+    method: "PATCH",
+    token,
+    body: { move: "up" },
+  });
+  const seq = moved.data.stops;
+  check(
+    "reorder resyncs stop dates sequentially",
+    moved.data.datesResynced === true &&
+      seq[0].cityName === "Jaipur" &&
+      seq[0].arrivalDate === "2027-03-01" &&
+      seq.every((s, i) => i === 0 || s.arrivalDate === seq[i - 1].departureDate) &&
+      seq[seq.length - 1].departureDate === moved.data.trip.endDate,
+    JSON.stringify(seq.map((s) => [s.cityName, s.arrivalDate, s.departureDate])),
+  );
+  const shifted = moved.data.activities.find((a) => a.title === "Hawa Mahal");
+  check(
+    "reorder shifts stop activities with stop",
+    shifted && shifted.date === seq[0].arrivalDate,
+    shifted ? shifted.date : "missing",
+  );
+
   const act1 = await req(`/api/trips/${tripId}/activities`, {
     method: "POST",
     token,
